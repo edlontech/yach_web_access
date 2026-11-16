@@ -6,7 +6,8 @@ defmodule YachWebAccess.Application do
   def start(_type, _args) do
     children = [
       {Quiver.Supervisor,
-       name: YachWebAccess.Quiver, pools: %{default: [size: 10, connect_timeout: 10_000]}}
+       name: YachWebAccess.Quiver, pools: %{default: [size: 10, connect_timeout: 10_000]}},
+      YachWebAccess.Store
     ]
 
     Supervisor.start_link(children, strategy: :one_for_one, name: YachWebAccess.Supervisor)
