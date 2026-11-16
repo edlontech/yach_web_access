@@ -1,5 +1,9 @@
 Mimic.copy(HushOsKeychain)
 Mimic.copy(YachWebAccess.SSRF)
+Mimic.copy(YachWebAccess.Search)
+Mimic.copy(YachWebAccess.Fetch)
+Mimic.copy(YachWebAccess.Parallel)
+
 Mimic.copy(YachWebAccess.Search.Exa)
 Mimic.copy(YachWebAccess.Search.OpenAI)
 Mimic.copy(YachWebAccess.Search.Perplexity)
