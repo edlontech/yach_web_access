@@ -6,14 +6,15 @@ defmodule YachWebAccess.Search.Provider do
   @type opts :: [
           num_results: pos_integer(),
           recency: :day | :week | :month | :year | nil,
-          domains: [String.t()]
+          domains: [String.t()],
+          settings: map()
         ]
 
   @doc "Returns the provider id used in tool arguments and config."
   @callback name() :: String.t()
 
-  @doc "Returns whether the provider can serve a search right now."
-  @callback available?() :: boolean()
+  @doc "Returns whether the provider can serve a search with the keys reachable from `opts`."
+  @callback available?(opts()) :: boolean()
 
   @doc "Searches the web for `query`."
   @callback search(String.t(), opts()) :: {:ok, response()} | {:error, String.t()}
@@ -23,7 +24,7 @@ defmodule YachWebAccess.Search.Provider do
   def missing_key(provider),
     do:
       {:error,
-       "#{provider} needs an API key: set #{YachWebAccess.Credentials.env_var(provider)} or run /web-access key #{provider}"}
+       "#{provider} needs an API key: set #{YachWebAccess.Credentials.setting(provider)} in /plugins or #{YachWebAccess.Credentials.env_var(provider)}"}
 
   @doc """
   Formats a failed Tesla result as an error, redacting `key` and capping the body at

@@ -94,12 +94,26 @@ defmodule YachWebAccess.Search.BraveTest do
     refute message =~ "secret-key"
   end
 
+  test "the key from the plugin's settings wins over the environment" do
+    Tesla.Mock.mock(fn env ->
+      assert {"x-subscription-token", "from-setting"} in env.headers
+      json(200, %{"web" => %{"results" => []}})
+    end)
+
+    settings = %{"brave_api_key" => "from-setting"}
+    assert {:ok, _} = Brave.search("elixir", settings: settings)
+
+    System.delete_env("BRAVE_API_KEY")
+    :persistent_term.erase({Credentials, :brave})
+    assert Brave.available?(settings: settings)
+  end
+
   test "unavailable without a key" do
     System.delete_env("BRAVE_API_KEY")
 
-    refute Brave.available?()
+    refute Brave.available?([])
 
     assert Brave.search("elixir", []) ==
-             {:error, "brave needs an API key: set BRAVE_API_KEY or run /web-access key brave"}
+             {:error, "brave needs an API key: set brave_api_key in /plugins or BRAVE_API_KEY"}
   end
 end

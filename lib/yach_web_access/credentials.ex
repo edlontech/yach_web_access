@@ -1,10 +1,19 @@
 defmodule YachWebAccess.Credentials do
-  @moduledoc "Resolves and stores provider credentials."
+  @moduledoc """
+  Resolves provider API keys.
+
+  A key comes from the plugin's `<provider>_api_key` setting, which the user
+  enters in `/plugins`, then from the key Yach itself stores for the provider
+  (`yach.api_key.<provider>` in the OS keychain), then from the provider's
+  environment variable. The setting is read from the settings map of each
+  call, so a change applies at once; the two fallbacks are resolved once per
+  node. The plugin never writes to the keychain.
+  """
 
   require Logger
 
   @type provider :: :exa | :openai | :perplexity | :brave
-  @type source :: :web_access | :yach | :env | nil
+  @type source :: :setting | :yach | :env | nil
 
   @doc "Returns providers in automatic selection order."
   @spec providers() :: [provider()]
@@ -17,41 +26,34 @@ defmodule YachWebAccess.Credentials do
   def env_var(:perplexity), do: "PERPLEXITY_API_KEY"
   def env_var(:brave), do: "BRAVE_API_KEY"
 
-  @doc "Returns the cached provider key, resolving it on first access."
-  @spec fetch(provider()) :: {:ok, String.t()} | :error
-  def fetch(provider) do
-    case lookup(provider) do
+  @doc "Returns the name of the setting that holds a provider's key."
+  @spec setting(provider()) :: String.t()
+  def setting(provider), do: "#{provider}_api_key"
+
+  @doc "Returns the provider key for a call whose context has `settings`."
+  @spec fetch(provider(), map() | nil) :: {:ok, String.t()} | :error
+  def fetch(provider, settings) do
+    case lookup(provider, settings) do
       {nil, nil} -> :error
       {key, _source} -> {:ok, key}
     end
   end
 
-  @doc "Returns the source of the cached provider key."
-  @spec source(provider()) :: source()
-  def source(provider), do: elem(lookup(provider), 1)
+  @doc "Returns where the provider key comes from."
+  @spec source(provider(), map() | nil) :: source()
+  def source(provider, settings), do: elem(lookup(provider, settings), 1)
 
-  @doc "Stores a key under the plugin label and updates the cache."
-  @spec put(provider(), String.t()) :: :ok | {:error, String.t()}
-  def put(provider, key) do
-    if String.trim(key) == "" do
-      {:error, "API key cannot be blank"}
-    else
-      :global.trans(
-        {{__MODULE__, provider}, self()},
-        fn ->
-          service = "yach.web_access.#{provider}"
+  defp lookup(provider, settings) do
+    case is_map(settings) && settings[setting(provider)] do
+      key when is_binary(key) ->
+        if String.trim(key) == "", do: fallback(provider), else: {key, :setting}
 
-          case HushOsKeychain.put(service, key) do
-            :ok -> :persistent_term.put({__MODULE__, provider}, {key, :web_access})
-            {:error, reason} -> {:error, HushOsKeychain.format_error(reason, service)}
-          end
-        end,
-        [node()]
-      )
+      _unset ->
+        fallback(provider)
     end
   end
 
-  defp lookup(provider) do
+  defp fallback(provider) do
     case :persistent_term.get({__MODULE__, provider}, :missing) do
       :missing ->
         :global.trans(
@@ -75,11 +77,7 @@ defmodule YachWebAccess.Credentials do
     end
   end
 
-  defp resolve(provider) do
-    keychain("yach.web_access.#{provider}", :web_access) ||
-      keychain("yach.api_key.#{provider}", :yach) ||
-      env(provider)
-  end
+  defp resolve(provider), do: keychain("yach.api_key.#{provider}", :yach) || env(provider)
 
   defp keychain(service, source) do
     case HushOsKeychain.fetch(service) do

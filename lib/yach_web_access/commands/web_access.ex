@@ -1,5 +1,5 @@
 defmodule YachWebAccess.Commands.WebAccess do
-  @moduledoc "Stores web search keys and reports their sources."
+  @moduledoc "Reports where each web search API key comes from."
   @behaviour Yach.Command
 
   alias YachWebAccess.Credentials
@@ -8,45 +8,26 @@ defmodule YachWebAccess.Commands.WebAccess do
   def name, do: "web-access"
 
   @impl true
-  def description, do: "store web search API keys or show their status: key <provider> | status"
+  def description, do: "show where each web search API key comes from: status"
 
   @impl true
   def call(args, context) do
     case String.split(args) do
-      ["key", provider] ->
-        provider = String.downcase(provider)
-
-        case Enum.find(Credentials.providers(), &(Atom.to_string(&1) == provider)) do
-          nil -> usage()
-          provider -> save(provider, context)
-        end
-
       ["status"] ->
-        lines = Enum.map_join(Credentials.providers(), "\n", &status/1)
+        settings = Map.get(context, :settings, %{})
+        lines = Enum.map_join(Credentials.providers(), "\n", &status(&1, settings))
         Yach.UI.notify(context, lines)
         :ok
 
       _ ->
-        usage()
+        {:error, "usage: /web-access status (API keys are set in /plugins)"}
     end
   end
 
-  defp save(provider, context) do
-    prompt = "API key for #{provider} (stored in the OS keychain as yach.web_access.#{provider})"
-
-    with {:ok, key} <- Yach.UI.input(context, prompt, []),
-         :ok <- Credentials.put(provider, key) do
-      Yach.UI.notify(context, "Saved the #{provider} key to the keychain.")
-      :ok
-    else
-      {:error, reason} -> {:error, "no key saved: #{reason}"}
-    end
-  end
-
-  defp status(provider) do
+  defp status(provider, settings) do
     label =
-      case Credentials.source(provider) do
-        :web_access -> "keychain (yach.web_access.#{provider})"
+      case Credentials.source(provider, settings) do
+        :setting -> "setting (#{Credentials.setting(provider)})"
         :yach -> "yach keychain (yach.api_key.#{provider})"
         :env -> "env (#{Credentials.env_var(provider)})"
         nil when provider == :exa -> "keyless MCP"
@@ -55,6 +36,4 @@ defmodule YachWebAccess.Commands.WebAccess do
 
     "#{provider}: #{label}"
   end
-
-  defp usage, do: {:error, "usage: /web-access key <exa|openai|perplexity|brave> | status"}
 end

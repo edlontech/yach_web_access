@@ -125,10 +125,10 @@ defmodule YachWebAccess.Search.PerplexityTest do
   test "unavailable without a key" do
     System.delete_env("PERPLEXITY_API_KEY")
 
-    refute Perplexity.available?()
+    refute Perplexity.available?([])
 
     assert Perplexity.search("elixir", []) ==
              {:error,
-              "perplexity needs an API key: set PERPLEXITY_API_KEY or run /web-access key perplexity"}
+              "perplexity needs an API key: set perplexity_api_key in /plugins or PERPLEXITY_API_KEY"}
   end
 end

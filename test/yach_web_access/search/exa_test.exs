@@ -113,7 +113,7 @@ defmodule YachWebAccess.Search.ExaTest do
   end
 
   test "rate-limited MCP returns the hint error" do
-    hint = "exa free search is rate limited; set EXA_API_KEY or run /web-access key exa"
+    hint = "exa free search is rate limited; set exa_api_key in /plugins or EXA_API_KEY"
 
     Tesla.Mock.mock(fn _ ->
       sse(200, %{

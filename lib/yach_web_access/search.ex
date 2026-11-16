@@ -21,7 +21,7 @@ defmodule YachWebAccess.Search do
 
   defp auto(query, opts) do
     @order
-    |> Enum.filter(& &1.available?())
+    |> Enum.filter(& &1.available?(opts))
     |> Enum.reduce_while([], fn provider, reasons ->
       case provider.search(query, opts) do
         {:ok, %{answer: answer, results: results} = response} ->
@@ -55,7 +55,7 @@ defmodule YachWebAccess.Search do
         {:error, "unknown provider #{inspect(name)}; use auto, exa, openai, perplexity or brave"}
 
       provider ->
-        if provider.available?() do
+        if provider.available?(opts) do
           case provider.search(query, opts) do
             {:ok, response} -> {:ok, %{provider: name, response: response}}
             {:error, _} = error -> error

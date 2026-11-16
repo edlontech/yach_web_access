@@ -158,9 +158,9 @@ defmodule YachWebAccess.Search.OpenAITest do
   test "unavailable without a key" do
     System.delete_env("OPENAI_API_KEY")
 
-    refute OpenAI.available?()
+    refute OpenAI.available?([])
 
     assert OpenAI.search("elixir", []) ==
-             {:error, "openai needs an API key: set OPENAI_API_KEY or run /web-access key openai"}
+             {:error, "openai needs an API key: set openai_api_key in /plugins or OPENAI_API_KEY"}
   end
 end

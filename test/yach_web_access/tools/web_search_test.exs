@@ -49,7 +49,12 @@ defmodule YachWebAccess.Tools.WebSearchTest do
              )
 
     assert_received {"elixir", "brave",
-                     [num_results: 9, recency: :week, domains: ["example.com", "-bad.com"]]}
+                     [
+                       num_results: 9,
+                       recency: :week,
+                       domains: ["example.com", "-bad.com"],
+                       settings: %{}
+                     ]}
 
     assert_received {"otp", "brave", _}
     refute_received {_, _, _}
@@ -61,6 +66,23 @@ defmodule YachWebAccess.Tools.WebSearchTest do
 
     assert {:error, "at most 10 queries per call"} =
              WebSearch.call(%{"queries" => Enum.map(1..11, &to_string/1)}, %{})
+  end
+
+  test "the provider and result count default to the user's settings" do
+    parent = self()
+
+    stub(Search, :run, fn query, provider, opts ->
+      send(parent, {query, provider, opts[:num_results], opts[:settings]})
+      {:ok, %{provider: provider, response: %{answer: nil, results: []}}}
+    end)
+
+    settings = %{"provider" => "brave", "num_results" => 50, "brave_api_key" => "k"}
+    assert {:ok, _} = WebSearch.call(%{"query" => "a"}, %{settings: settings})
+    assert_received {"a", "brave", 20, ^settings}
+
+    args = %{"query" => "b", "provider" => "exa", "numResults" => 2}
+    assert {:ok, _} = WebSearch.call(args, %{settings: settings})
+    assert_received {"b", "exa", 2, ^settings}
   end
 
   test "partial failure lists the failed query and all failures return an error" do

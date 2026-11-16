@@ -23,7 +23,7 @@ defmodule YachWebAccess.Tools.WebSearch do
             "type" => "integer",
             "minimum" => 1,
             "maximum" => 20,
-            "description" => "Default 5"
+            "description" => "Defaults to the user's num_results setting, 5 unless changed"
           },
           "includeContent" => %{
             "type" => "boolean",
@@ -37,7 +37,8 @@ defmodule YachWebAccess.Tools.WebSearch do
           },
           "provider" => %{
             "type" => "string",
-            "description" => "auto (default), exa, openai, perplexity or brave"
+            "description" =>
+              "auto, exa, openai, perplexity or brave; defaults to the user's provider setting, auto unless changed"
           }
         }
       }
@@ -45,7 +46,7 @@ defmodule YachWebAccess.Tools.WebSearch do
   end
 
   @impl true
-  def call(args, _context) when is_map(args) do
+  def call(args, context) when is_map(args) do
     single = if is_binary(args["query"]), do: [args["query"]], else: []
     multiple = if is_list(args["queries"]), do: args["queries"], else: []
 
@@ -69,27 +70,30 @@ defmodule YachWebAccess.Tools.WebSearch do
         {:error, "recencyFilter must be day, week, month or year"}
 
       true ->
-        search(queries, args, recency)
+        search(queries, args, recency, Map.get(context, :settings, %{}))
     end
   end
 
   def call(_, _), do: {:error, "query or queries is required"}
 
-  defp search(queries, args, recency) do
-    n = if is_integer(args["numResults"]), do: args["numResults"] |> max(1) |> min(20), else: 5
+  defp search(queries, args, recency, settings) do
+    n = if is_integer(args["numResults"]), do: args["numResults"], else: settings["num_results"]
+    n = (n || 5) |> max(1) |> min(20)
 
     domains =
       if is_list(args["domainFilter"]),
         do: Enum.filter(args["domainFilter"], &is_binary/1),
         else: []
 
-    provider = if is_binary(args["provider"]), do: args["provider"], else: "auto"
+    provider =
+      if is_binary(args["provider"]), do: args["provider"], else: settings["provider"] || "auto"
 
     opts = [
       num_results: n,
       recency:
         %{nil => nil, "day" => :day, "week" => :week, "month" => :month, "year" => :year}[recency],
-      domains: domains
+      domains: domains,
+      settings: settings
     ]
 
     results = Parallel.map(queries, &Search.run(&1, provider, opts))

@@ -10,11 +10,11 @@ defmodule YachWebAccess.Search.Perplexity do
   def name, do: "perplexity"
 
   @impl true
-  def available?, do: match?({:ok, _}, Credentials.fetch(:perplexity))
+  def available?(opts), do: match?({:ok, _}, Credentials.fetch(:perplexity, opts[:settings]))
 
   @impl true
   def search(query, opts) do
-    case Credentials.fetch(:perplexity) do
+    case Credentials.fetch(:perplexity, opts[:settings]) do
       {:ok, key} -> api_search(query, opts, key)
       :error -> Provider.missing_key(:perplexity)
     end

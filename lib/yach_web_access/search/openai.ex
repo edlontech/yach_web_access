@@ -21,11 +21,11 @@ defmodule YachWebAccess.Search.OpenAI do
   def name, do: "openai"
 
   @impl true
-  def available?, do: match?({:ok, _}, Credentials.fetch(:openai))
+  def available?(opts), do: match?({:ok, _}, Credentials.fetch(:openai, opts[:settings]))
 
   @impl true
   def search(query, opts) do
-    case Credentials.fetch(:openai) do
+    case Credentials.fetch(:openai, opts[:settings]) do
       {:ok, key} -> api_search(query, opts, key)
       :error -> Provider.missing_key(:openai)
     end

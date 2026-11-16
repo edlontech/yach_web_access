@@ -12,11 +12,11 @@ defmodule YachWebAccess.Search.Brave do
   def name, do: "brave"
 
   @impl true
-  def available?, do: match?({:ok, _}, Credentials.fetch(:brave))
+  def available?(opts), do: match?({:ok, _}, Credentials.fetch(:brave, opts[:settings]))
 
   @impl true
   def search(query, opts) do
-    case Credentials.fetch(:brave) do
+    case Credentials.fetch(:brave, opts[:settings]) do
       {:ok, key} -> api_search(query, opts, key)
       :error -> Provider.missing_key(:brave)
     end

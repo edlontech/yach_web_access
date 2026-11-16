@@ -12,17 +12,17 @@ defmodule YachWebAccess.Search.Exa do
   alias YachWebAccess.Search.Provider
 
   @recency_days %{day: 1, week: 7, month: 30, year: 365}
-  @rate_limited "exa free search is rate limited; set EXA_API_KEY or run /web-access key exa"
+  @rate_limited "exa free search is rate limited; set exa_api_key in /plugins or EXA_API_KEY"
 
   @impl true
   def name, do: "exa"
 
   @impl true
-  def available?, do: true
+  def available?(_opts), do: true
 
   @impl true
   def search(query, opts) do
-    case Credentials.fetch(:exa) do
+    case Credentials.fetch(:exa, opts[:settings]) do
       {:ok, key} -> api_search(query, opts, key)
       :error -> mcp_search(query, opts)
     end
