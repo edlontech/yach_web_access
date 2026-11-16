@@ -11,18 +11,23 @@ defmodule YachWebAccess.MixProject do
     ]
   end
 
-  # Run "mix help compile.app" to learn about applications.
   def application do
     [
-      extra_applications: [:logger]
+      extra_applications: [:logger],
+      mod: {YachWebAccess.Application, []},
+      env: [yach_plugin: YachWebAccess]
     ]
   end
 
-  # Run "mix help deps" to learn about dependencies.
   defp deps do
     [
-      # {:dep_from_hexpm, "~> 0.3.0"},
-      # {:dep_from_git, git: "https://github.com/elixir-lang/my_dep.git", tag: "0.1.0"}
+      {:yach_sdk, path: "../yach/apps/yach_sdk"},
+      {:tesla, "~> 1.23"},
+      {:quiver, "~> 0.4"},
+      {:floki, "~> 0.38"},
+      {:html2markdown, "~> 0.3.2"},
+      {:hush_os_keychain, "~> 0.1"},
+      {:mimic, "~> 2.0", only: :test}
     ]
   end
 end

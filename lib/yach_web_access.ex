@@ -1,18 +1,7 @@
 defmodule YachWebAccess do
-  @moduledoc """
-  Documentation for `YachWebAccess`.
-  """
+  @moduledoc "Yach plugin for web access."
+  @behaviour Yach.Plugin
 
-  @doc """
-  Hello world.
-
-  ## Examples
-
-      iex> YachWebAccess.hello()
-      :world
-
-  """
-  def hello do
-    :world
-  end
+  @impl true
+  def manifest, do: %{}
 end
