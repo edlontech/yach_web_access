@@ -42,6 +42,23 @@ defmodule YachWebAccess.FetchTest do
     assert {:ok, %{text: ^json, title: nil}} = Fetch.get("https://example.com/data", :raw)
   end
 
+  test "empty response bodies are decoded as empty text" do
+    Tesla.Mock.mock(fn _ ->
+      %Tesla.Env{status: 204, body: nil, headers: [{"content-type", "text/plain"}]}
+    end)
+
+    assert {:ok, %{text: ""}} = Fetch.get("https://example.com/empty", :raw)
+  end
+
+  test "empty readable HTML suggests raw mode" do
+    Tesla.Mock.mock(fn _ ->
+      %Tesla.Env{status: 204, body: nil, headers: [{"content-type", "text/html"}]}
+    end)
+
+    assert {:error, "no readable content at https://example.com/empty; try mode \"raw\""} =
+             Fetch.get("https://example.com/empty", :readable)
+  end
+
   test "blocks a redirect to a private address" do
     parent = self()
 

@@ -66,6 +66,8 @@ defmodule YachWebAccess.Fetch do
     end
   end
 
+  defp decode(nil, params), do: decode("", params)
+
   defp decode(body, params) do
     charset =
       Enum.find_value(params, fn

@@ -55,6 +55,27 @@ defmodule YachWebAccess.Tools.FetchContentTest do
     assert output =~ "## https://example.com/\nhttps://example.com/\ngood"
   end
 
+  test "an empty response does not terminate a mixed fetch" do
+    Tesla.Mock.mock(fn
+      %{url: "https://example.com/empty"} ->
+        %Tesla.Env{status: 204, body: nil, headers: [{"content-type", "text/plain"}]}
+
+      %{url: "https://example.com/good"} ->
+        %Tesla.Env{status: 200, body: "good page", headers: [{"content-type", "text/plain"}]}
+    end)
+
+    assert {:ok, output} =
+             FetchContent.call(
+               %{"urls" => ["https://example.com/empty", "https://example.com/good"]},
+               %{}
+             )
+
+    assert output =~ "good page"
+    [_, id] = Regex.run(~r/responseId: ([^\n]+)/, output)
+    assert {:ok, docs} = Store.get(id)
+    assert Enum.any?(docs, &(&1.url == "https://example.com/good" and &1.text == "good page"))
+  end
+
   test "all failures return an error" do
     assert {:error, error} =
              FetchContent.call(%{"urls" => ["http://127.0.0.1/", "http://10.0.0.1/"]}, %{})

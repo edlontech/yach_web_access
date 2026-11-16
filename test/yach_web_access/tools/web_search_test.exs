@@ -106,6 +106,34 @@ defmodule YachWebAccess.Tools.WebSearchTest do
     assert Enum.count(docs, &(&1.kind == :page)) == 2
   end
 
+  test "includeContent preserves search results when a page has an empty body" do
+    stub(YachWebAccess.SSRF, :resolve, fn _ -> {:ok, [{93, 184, 216, 34}]} end)
+
+    stub(Search, :run, fn _, _, _ ->
+      {:ok,
+       %{
+         provider: "exa",
+         response: %{
+           answer: nil,
+           results: [
+             %{title: "Title", url: "https://example.com/empty", snippet: "Snippet"}
+           ]
+         }
+       }}
+    end)
+
+    Tesla.Mock.mock(fn _ ->
+      %Tesla.Env{status: 204, body: nil, headers: [{"content-type", "text/html"}]}
+    end)
+
+    assert {:ok, output} = WebSearch.call(%{"query" => "elixir", "includeContent" => true}, %{})
+    assert output =~ "1. Title"
+    assert output =~ "no readable content at https://example.com/empty"
+    [_, id] = Regex.run(~r/responseId: ([^\n]+)/, output)
+    assert {:ok, [%{kind: :query, label: "elixir", text: text}]} = Store.get(id)
+    assert text =~ "1. Title"
+  end
+
   test "limits page fetching to eight URLs with a 30 second timeout" do
     parent = self()
 
