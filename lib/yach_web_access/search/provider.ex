@@ -17,4 +17,27 @@ defmodule YachWebAccess.Search.Provider do
 
   @doc "Searches the web for `query`."
   @callback search(String.t(), opts()) :: {:ok, response()} | {:error, String.t()}
+
+  @doc "Returns the error for a keyed provider without a credential."
+  @spec missing_key(YachWebAccess.Credentials.provider()) :: {:error, String.t()}
+  def missing_key(provider),
+    do:
+      {:error,
+       "#{provider} needs an API key: set #{YachWebAccess.Credentials.env_var(provider)} or run /web-access key #{provider}"}
+
+  @doc """
+  Formats a failed Tesla result as an error, redacting `key` and capping the body at
+  300 valid UTF-8 characters.
+  """
+  @spec http_error(String.t(), Tesla.Env.result(), String.t() | nil) :: {:error, String.t()}
+  def http_error(name, {:ok, %{status: status, body: body}}, key) do
+    body = if is_binary(body), do: String.replace_invalid(body), else: JSON.encode!(body)
+    {:error, "#{name} HTTP #{status}: #{body |> redact(key) |> String.slice(0, 300)}"}
+  end
+
+  def http_error(name, {:error, reason}, key),
+    do: {:error, "#{name} request failed: #{redact(inspect(reason), key)}"}
+
+  defp redact(text, nil), do: text
+  defp redact(text, key), do: String.replace(text, key, "[redacted]")
 end

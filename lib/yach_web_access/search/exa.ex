@@ -9,6 +9,7 @@ defmodule YachWebAccess.Search.Exa do
   @behaviour YachWebAccess.Search.Provider
 
   alias YachWebAccess.{Credentials, HTTP}
+  alias YachWebAccess.Search.Provider
 
   @recency_days %{day: 1, week: 7, month: 30, year: 365}
   @rate_limited "exa free search is rate limited; set EXA_API_KEY or run /web-access key exa"
@@ -45,7 +46,7 @@ defmodule YachWebAccess.Search.Exa do
         {:ok, %{answer: nil, results: Enum.map(results, &api_result/1)}}
 
       other ->
-        http_error(other, key)
+        Provider.http_error(name(), other, key)
     end
   end
 
@@ -102,7 +103,7 @@ defmodule YachWebAccess.Search.Exa do
     case Tesla.post(client, "/mcp?tools=web_search_exa", body) do
       {:ok, %{status: 200, body: body}} -> body |> rpc_response() |> mcp_result()
       {:ok, %{status: 429}} -> {:error, @rate_limited}
-      other -> http_error(other, nil)
+      other -> Provider.http_error(name(), other, nil)
     end
   end
 
@@ -179,13 +180,4 @@ defmodule YachWebAccess.Search.Exa do
     |> String.trim()
     |> String.slice(0, 300)
   end
-
-  defp http_error({:ok, %{status: status, body: body}}, key) do
-    body = if is_binary(body), do: body, else: JSON.encode!(body)
-    body = if key, do: String.replace(body, key, "[redacted]"), else: body
-    {:error, "exa HTTP #{status}: #{binary_slice(body, 0, 300)}"}
-  end
-
-  defp http_error({:error, reason}, _key),
-    do: {:error, "exa request failed: #{inspect(reason)}"}
 end

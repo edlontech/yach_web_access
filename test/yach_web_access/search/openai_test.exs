@@ -1,0 +1,166 @@
+defmodule YachWebAccess.Search.OpenAITest do
+  use ExUnit.Case, async: false
+
+  import Mimic
+  alias YachWebAccess.Credentials
+  alias YachWebAccess.Search.OpenAI
+
+  setup :verify_on_exit!
+
+  setup do
+    :persistent_term.erase({Credentials, :openai})
+    previous = System.get_env("OPENAI_API_KEY")
+    System.put_env("OPENAI_API_KEY", "secret-key")
+
+    on_exit(fn ->
+      :persistent_term.erase({Credentials, :openai})
+
+      if previous,
+        do: System.put_env("OPENAI_API_KEY", previous),
+        else: System.delete_env("OPENAI_API_KEY")
+    end)
+
+    stub(HushOsKeychain, :fetch, fn _ -> {:error, :not_found} end)
+    :ok
+  end
+
+  defp json(status, body),
+    do: %Tesla.Env{
+      status: status,
+      headers: [{"content-type", "application/json"}],
+      body: JSON.encode!(body)
+    }
+
+  @search_call %{"type" => "web_search_call", "status" => "completed"}
+
+  defp message(parts), do: %{"type" => "message", "role" => "assistant", "content" => parts}
+
+  test "sends the web_search tool with domain filters" do
+    Tesla.Mock.mock(fn env ->
+      assert env.method == :post
+      assert env.url == "https://api.openai.com/v1/responses"
+      assert {"authorization", "Bearer secret-key"} in env.headers
+
+      body = JSON.decode!(env.body)
+      assert body["model"] == "gpt-6-luna"
+      assert body["input"] == "elixir"
+
+      assert body["tools"] == [
+               %{
+                 "type" => "web_search",
+                 "filters" => %{
+                   "allowed_domains" => ["hexdocs.pm"],
+                   "blocked_domains" => ["reddit.com"]
+                 }
+               }
+             ]
+
+      assert body["instructions"] ==
+               "Search the web and return a concise answer grounded only in the web results. " <>
+                 "Include clickable source citations in the response text when possible. " <>
+                 "Prefer sources from the past week. " <>
+                 "Prefer around 3 distinct sources. " <>
+                 "Only use sources from: hexdocs.pm. " <>
+                 "Do not use sources from: reddit.com."
+
+      json(200, %{"output" => [@search_call]})
+    end)
+
+    assert {:ok, %{results: []}} =
+             OpenAI.search("elixir",
+               num_results: 3,
+               recency: :week,
+               domains: ["hexdocs.pm", "-reddit.com"]
+             )
+
+    Tesla.Mock.mock(fn env ->
+      assert JSON.decode!(env.body)["tools"] == [%{"type" => "web_search"}]
+      json(200, %{"output" => [@search_call]})
+    end)
+
+    assert {:ok, _} = OpenAI.search("elixir", [])
+  end
+
+  test "parses answer and url_citation results, deduped" do
+    first = "Elixir runs on the BEAM [docs](https://hexdocs.pm/elixir)."
+    second = "It was created by Jose Valim."
+
+    Tesla.Mock.mock(fn _ ->
+      json(200, %{
+        "output" => [
+          @search_call,
+          message([
+            %{
+              "type" => "output_text",
+              "text" => first,
+              "annotations" => [
+                %{
+                  "type" => "url_citation",
+                  "url" => "https://hexdocs.pm/elixir",
+                  "title" => "Elixir docs",
+                  "start_index" => 24,
+                  "end_index" => 57
+                }
+              ]
+            },
+            %{
+              "type" => "output_text",
+              "text" => second,
+              "annotations" => [
+                %{
+                  "type" => "url_citation",
+                  "url" => "https://hexdocs.pm/elixir",
+                  "title" => "Duplicate",
+                  "start_index" => 0,
+                  "end_index" => 5
+                },
+                %{"type" => "url_citation", "url" => "https://elixir-lang.org"}
+              ]
+            }
+          ])
+        ]
+      })
+    end)
+
+    assert OpenAI.search("elixir", []) ==
+             {:ok,
+              %{
+                answer: first <> "\n" <> second,
+                results: [
+                  %{
+                    title: "Elixir docs",
+                    url: "https://hexdocs.pm/elixir",
+                    snippet: "Elixir runs on the BEAM docs."
+                  },
+                  %{title: "https://elixir-lang.org", url: "https://elixir-lang.org", snippet: ""}
+                ]
+              }}
+  end
+
+  test "errors when no web_search_call is present" do
+    Tesla.Mock.mock(fn _ ->
+      json(200, %{
+        "output" => [message([%{"type" => "output_text", "text" => "From memory."}])]
+      })
+    end)
+
+    assert OpenAI.search("elixir", []) ==
+             {:error, "openai answered without running web search"}
+  end
+
+  test "HTTP error message excludes the key" do
+    Tesla.Mock.mock(fn _ -> json(401, %{"error" => %{"message" => "bad key secret-key"}}) end)
+
+    assert {:error, "openai HTTP 401: " <> _ = message} = OpenAI.search("elixir", [])
+    refute message =~ "secret-key"
+  end
+
+  test "unavailable without a key" do
+    System.delete_env("OPENAI_API_KEY")
+
+    refute OpenAI.available?()
+
+    assert OpenAI.search("elixir", []) ==
+             {:error, "openai needs an API key: set OPENAI_API_KEY or run /web-access key openai"}
+  end
+end
