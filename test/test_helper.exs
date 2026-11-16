@@ -1,3 +1,7 @@
 Mimic.copy(HushOsKeychain)
 Mimic.copy(YachWebAccess.SSRF)
+Mimic.copy(YachWebAccess.Search.Exa)
+Mimic.copy(YachWebAccess.Search.OpenAI)
+Mimic.copy(YachWebAccess.Search.Perplexity)
+Mimic.copy(YachWebAccess.Search.Brave)
 ExUnit.start(exclude: [:integration])
