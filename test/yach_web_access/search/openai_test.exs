@@ -163,4 +163,71 @@ defmodule YachWebAccess.Search.OpenAITest do
     assert OpenAI.search("elixir", []) ==
              {:error, "openai needs an API key: set openai_api_key in /plugins or OPENAI_API_KEY"}
   end
+
+  defp sse(events),
+    do: %Tesla.Env{
+      status: 200,
+      headers: [{"content-type", "text/event-stream"}],
+      body: Enum.map_join(events, "", &"event: #{&1["type"]}\ndata: #{JSON.encode!(&1)}\n\n")
+    }
+
+  defp plan(result) do
+    server = self()
+    stub(Yach.SDK.Auth, :credential, fn %{server: ^server}, :chatgpt -> result end)
+    server
+  end
+
+  test "without a key, streams with the ChatGPT plan token from the host" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn env ->
+      assert {"authorization", "Bearer plan-token"} in env.headers
+      body = JSON.decode!(env.body)
+      assert body["stream"] == true
+      assert body["store"] == false
+
+      text = %{"type" => "output_text", "text" => "Elixir.", "annotations" => []}
+
+      sse([
+        %{"type" => "response.created"},
+        %{"type" => "response.output_item.done", "item" => @search_call},
+        %{"type" => "response.output_item.done", "item" => message([text])},
+        %{"type" => "response.completed"}
+      ])
+    end)
+
+    assert OpenAI.available?(server: server)
+    assert OpenAI.search("elixir", server: server) == {:ok, %{answer: "Elixir.", results: []}}
+  end
+
+  test "an API key wins over the plan token" do
+    plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn env ->
+      assert {"authorization", "Bearer secret-key"} in env.headers
+      refute Map.has_key?(JSON.decode!(env.body), "stream")
+      json(200, %{"output" => [@search_call]})
+    end)
+
+    assert {:ok, _} = OpenAI.search("elixir", server: self())
+  end
+
+  test "a failed plan stream returns its error message" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn _ ->
+      sse([%{"type" => "response.failed", "response" => %{"error" => %{"message" => "no"}}}])
+    end)
+
+    assert OpenAI.search("elixir", server: server) == {:error, "openai request failed: no"}
+  end
+
+  test "unavailable when signed out of ChatGPT and without a key" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:error, %Yach.Error.Provider.ChatGPT{reason: :signed_out}})
+
+    refute OpenAI.available?(server: server)
+  end
 end

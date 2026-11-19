@@ -1,4 +1,5 @@
 Mimic.copy(Yach.UI)
+Mimic.copy(Yach.SDK.Auth)
 Mimic.copy(HushOsKeychain)
 Mimic.copy(YachWebAccess.SSRF)
 Mimic.copy(YachWebAccess.Search)

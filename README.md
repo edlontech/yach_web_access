@@ -31,6 +31,8 @@ Open `/plugins`, press Enter on `yach_web_access` and set `exa_api_key`, `openai
 
 For each provider the key is read from that setting first, then from the key Yach itself stores for the provider (`yach.api_key.<provider>`, saved by `/login`), then from the environment variable. The last two are read once per plugin start. The plugin never writes to the keychain. `/web-access status` lists each provider's source, or whether it is not set or uses keyless MCP.
 
+Without an OpenAI key, the OpenAI provider uses your ChatGPT plan when you signed in to it with `/login`. Yach lends the plugin the plan token for each search and refreshes it; searches then count against the plan's usage limits. `/web-access status` shows this as `ChatGPT plan (/login)`.
+
 ## Settings
 
 Besides the keys, `/plugins` (or `/settings`, under Plugins) has:

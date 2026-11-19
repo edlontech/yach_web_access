@@ -70,13 +70,14 @@ defmodule YachWebAccess.Tools.WebSearch do
         {:error, "recencyFilter must be day, week, month or year"}
 
       true ->
-        search(queries, args, recency, Map.get(context, :settings, %{}))
+        search(queries, args, recency, context)
     end
   end
 
   def call(_, _), do: {:error, "query or queries is required"}
 
-  defp search(queries, args, recency, settings) do
+  defp search(queries, args, recency, context) do
+    settings = Map.get(context, :settings, %{})
     n = if is_integer(args["numResults"]), do: args["numResults"], else: settings["num_results"]
     n = (n || 5) |> max(1) |> min(20)
 
@@ -95,6 +96,8 @@ defmodule YachWebAccess.Tools.WebSearch do
       domains: domains,
       settings: settings
     ]
+
+    opts = if server = context[:server], do: opts ++ [server: server], else: opts
 
     results = Parallel.map(queries, &Search.run(&1, provider, opts))
     docs = for {q, {:ok, result}} <- results, do: query_doc(q, result)

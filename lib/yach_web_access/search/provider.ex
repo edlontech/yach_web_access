@@ -7,7 +7,8 @@ defmodule YachWebAccess.Search.Provider do
           num_results: pos_integer(),
           recency: :day | :week | :month | :year | nil,
           domains: [String.t()],
-          settings: map()
+          settings: map(),
+          server: pid()
         ]
 
   @doc "Returns the provider id used in tool arguments and config."

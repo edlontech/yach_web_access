@@ -3,6 +3,7 @@ defmodule YachWebAccess.Commands.WebAccess do
   @behaviour Yach.Command
 
   alias YachWebAccess.Credentials
+  alias YachWebAccess.Search.OpenAI
 
   @impl true
   def name, do: "web-access"
@@ -14,8 +15,7 @@ defmodule YachWebAccess.Commands.WebAccess do
   def call(args, context) do
     case String.split(args) do
       ["status"] ->
-        settings = Map.get(context, :settings, %{})
-        lines = Enum.map_join(Credentials.providers(), "\n", &status(&1, settings))
+        lines = Enum.map_join(Credentials.providers(), "\n", &status(&1, context))
         Yach.UI.notify(context, lines)
         :ok
 
@@ -24,16 +24,20 @@ defmodule YachWebAccess.Commands.WebAccess do
     end
   end
 
-  defp status(provider, settings) do
+  defp status(provider, context) do
     label =
-      case Credentials.source(provider, settings) do
+      case Credentials.source(provider, Map.get(context, :settings, %{})) do
         :setting -> "setting (#{Credentials.setting(provider)})"
         :yach -> "yach keychain (yach.api_key.#{provider})"
         :env -> "env (#{Credentials.env_var(provider)})"
         nil when provider == :exa -> "keyless MCP"
+        nil when provider == :openai -> openai_plan(context)
         nil -> "not set"
       end
 
     "#{provider}: #{label}"
   end
+
+  defp openai_plan(context),
+    do: if(OpenAI.chatgpt?(context[:server]), do: "ChatGPT plan (/login)", else: "not set")
 end

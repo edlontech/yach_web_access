@@ -49,6 +49,18 @@ defmodule YachWebAccess.Commands.WebAccessTest do
     assert :ok = WebAccess.call(" status ", context)
   end
 
+  test "status shows a ChatGPT plan for openai when there is no key" do
+    server = self()
+    stub(Yach.SDK.Auth, :credential, fn %{server: ^server}, :chatgpt -> {:ok, "plan-token"} end)
+
+    expect(Yach.UI, :notify, fn _context, text ->
+      assert text =~ "openai: ChatGPT plan (/login)"
+      :ok
+    end)
+
+    assert :ok = WebAccess.call("status", %{server: server})
+  end
+
   test "status works without a server in the context" do
     assert :ok = WebAccess.call("status", %{})
   end

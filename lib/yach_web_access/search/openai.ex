@@ -1,7 +1,9 @@
 defmodule YachWebAccess.Search.OpenAI do
   @moduledoc """
   OpenAI provider. Runs the Responses API with the `web_search` tool and returns the
-  grounded answer with its cited sources. Needs an API key.
+  grounded answer with its cited sources. Uses an OpenAI API key, else the ChatGPT plan
+  token Yach holds when the user signed in with `/login`. The plan route needs a
+  streamed request with `store: false`.
   """
 
   @behaviour YachWebAccess.Search.Provider
@@ -21,17 +23,36 @@ defmodule YachWebAccess.Search.OpenAI do
   def name, do: "openai"
 
   @impl true
-  def available?(opts), do: match?({:ok, _}, Credentials.fetch(:openai, opts[:settings]))
+  def available?(opts), do: credential(opts) != :error
 
   @impl true
   def search(query, opts) do
-    case Credentials.fetch(:openai, opts[:settings]) do
-      {:ok, key} -> api_search(query, opts, key)
+    case credential(opts) do
+      {:ok, plan?, key} -> api_search(query, opts, key, plan?)
       :error -> Provider.missing_key(:openai)
     end
   end
 
-  defp api_search(query, opts, key) do
+  @doc "Returns whether the host lends a ChatGPT plan token through `server`."
+  @spec chatgpt?(pid() | nil) :: boolean()
+  def chatgpt?(server), do: match?({:ok, _}, chatgpt_token(server))
+
+  defp credential(opts) do
+    with :error <- Credentials.fetch(:openai, opts[:settings]),
+         {:ok, token} <- chatgpt_token(opts[:server]) do
+      {:ok, true, token}
+    else
+      {:ok, key} -> {:ok, false, key}
+      _no_credential -> :error
+    end
+  end
+
+  defp chatgpt_token(server) when is_pid(server),
+    do: Yach.SDK.Auth.credential(%{server: server}, :chatgpt)
+
+  defp chatgpt_token(_server), do: {:error, :no_session}
+
+  defp api_search(query, opts, key, plan?) do
     client = HTTP.client("https://api.openai.com", [{"authorization", "Bearer #{key}"}], [])
     num_results = Keyword.get(opts, :num_results, 5)
 
@@ -47,12 +68,34 @@ defmodule YachWebAccess.Search.OpenAI do
       tools: [web_search_tool(allowed, blocked)]
     }
 
+    body = if plan?, do: Map.merge(body, %{stream: true, store: false}), else: body
+
     case Tesla.post(client, "/v1/responses", body) do
-      {:ok, %{status: 200, body: %{"output" => output}}} when is_list(output) ->
+      {:ok, %{status: 200, body: %{"output" => output}}} when is_list(output) and not plan? ->
         parse(output, num_results)
+
+      {:ok, %{status: 200, body: events}} when is_binary(events) and plan? ->
+        with {:ok, output} <- stream_output(events), do: parse(output, num_results)
 
       other ->
         Provider.http_error(name(), other, key)
+    end
+  end
+
+  defp stream_output(events) do
+    events =
+      for line <- String.split(events, ["\r\n", "\n"]),
+          "data:" <> data <- [line],
+          {:ok, %{} = event} <- [JSON.decode(String.trim(data))],
+          do: event
+
+    case Enum.find(events, &(&1["type"] in ["error", "response.failed"])) do
+      nil ->
+        {:ok, for(%{"type" => "response.output_item.done", "item" => item} <- events, do: item)}
+
+      failed ->
+        error = get_in(failed, ["response", "error"]) || failed["error"] || failed
+        {:error, "openai request failed: #{error["message"] || "unknown error"}"}
     end
   end
 
