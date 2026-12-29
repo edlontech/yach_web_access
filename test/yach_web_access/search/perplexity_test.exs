@@ -115,6 +115,15 @@ defmodule YachWebAccess.Search.PerplexityTest do
               }}
   end
 
+  test "ignores malformed citations when search_results is null" do
+    Tesla.Mock.mock(fn _ ->
+      json(200, completion(%{"search_results" => nil, "citations" => [42, "https://a.dev"]}))
+    end)
+
+    assert {:ok, %{answer: "The answer.", results: [%{url: "https://a.dev"}]}} =
+             Perplexity.search("elixir", [])
+  end
+
   test "HTTP error message excludes the key" do
     Tesla.Mock.mock(fn _ -> %Tesla.Env{status: 401, body: "bad key secret-key"} end)
 

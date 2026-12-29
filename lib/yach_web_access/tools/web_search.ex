@@ -27,7 +27,8 @@ defmodule YachWebAccess.Tools.WebSearch do
           },
           "includeContent" => %{
             "type" => "boolean",
-            "description" => "Also fetch up to 3 pages per query, at most 8 pages total"
+            "description" =>
+              "Fetch by rank across queries, up to 3 pages per query and 8 unique pages total"
           },
           "recencyFilter" => %{"type" => "string", "enum" => ["day", "week", "month", "year"]},
           "domainFilter" => %{
@@ -105,62 +106,116 @@ defmodule YachWebAccess.Tools.WebSearch do
     if docs == [] do
       {:error, Enum.map_join(results, "\n", fn {q, {:error, reason}} -> "#{q}: #{reason}" end)}
     else
-      pages = if args["includeContent"] == true, do: fetch_pages(results), else: []
+      owner = context[:server] || self()
+      pages = if args["includeContent"] == true, do: fetch_pages(results, owner), else: []
 
       page_docs =
         for {url, {:ok, page}} <- pages,
-            do: %{kind: :page, label: url, url: page.url, text: page.text}
+            do: Store.page_doc(url, page, :readable, owner)
 
-      id = Store.put(docs ++ page_docs)
-      budget = div(8000, length(docs))
-
-      output =
-        Enum.map_join(results, fn
-          {q, {:ok, result}} -> "\n" <> Format.cap(query_doc(q, result).text, budget, id) <> "\n"
-          {q, {:error, reason}} -> "\nQuery: #{q} failed: #{reason}\n"
-        end)
-
-      page_output =
-        if pages == [],
-          do: "",
-          else:
-            "\nFetched pages (read with get_search_content url/urlIndex):\n" <>
-              Enum.map_join(pages, "\n", fn
-                {url, {:ok, page}} -> "- #{url} (#{String.length(page.text)} chars)"
-                {url, {:error, reason}} -> "- #{url} failed: #{reason}"
-              end)
-
-      {:ok, "responseId: #{id}\n" <> output <> page_output}
+      with id when is_binary(id) <- Store.put(docs ++ page_docs) do
+        preview(id, docs, results, page_docs, pages)
+      end
     end
   end
 
-  defp query_doc(q, %{provider: provider, response: %{answer: answer, results: results}}) do
+  defp preview(id, docs, results, page_docs, pages) do
+    budget = div(8000, length(docs))
+    query_indices = indices(docs)
+    matches = source_matches(results, query_indices)
+
+    output =
+      Enum.map_join(results, fn
+        {q, {:ok, result}} ->
+          index = query_indices[q]
+          text = query_text(q, result, index, matches)
+          "\n[query:#{index}] " <> Format.cap(text, budget, id) <> "\n"
+
+        {q, {:error, reason}} ->
+          "\nQuery: #{q} failed: #{reason}\n"
+      end)
+
+    page_output =
+      if pages == [] do
+        ""
+      else
+        url_indices = indices(page_docs)
+
+        "\nFetched pages (read with get_search_content url/urlIndex):\n" <>
+          Enum.map_join(pages, "\n", fn
+            {url, {:ok, page}} ->
+              "- [url:#{url_indices[url]}] #{url} (#{String.length(page.text)} chars)"
+
+            {url, {:error, reason}} ->
+              "- #{url} failed: #{reason}"
+          end)
+      end
+
+    {:ok, "responseId: #{id}\n" <> output <> page_output}
+  end
+
+  defp indices(docs), do: docs |> Enum.map(& &1.label) |> Enum.with_index() |> Map.new()
+
+  defp query_doc(q, result), do: %{kind: :query, label: q, url: nil, text: query_text(q, result)}
+
+  defp source_matches(results, query_indices) do
+    occurrences =
+      for {q, {:ok, %{response: %{results: entries}}}} <- results,
+          {%{url: url}, rank} <- Enum.with_index(entries, 1),
+          is_binary(url) and url != "",
+          do: {url, {query_indices[q], rank}}
+
+    Enum.group_by(occurrences, &elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp query_text(q, %{provider: provider, response: response}, index \\ nil, matches \\ %{}) do
+    %{answer: answer, results: results} = response
     answer = if is_binary(answer) and answer != "", do: answer <> "\n\n", else: ""
+
+    warning =
+      case response[:warning] do
+        text when is_binary(text) and text != "" -> "Warning: #{text}\n"
+        _ -> ""
+      end
 
     entries =
       results
       |> Enum.with_index(1)
-      |> Enum.map_join("\n", fn {result, i} ->
-        "#{i}. #{result.title}\n   #{result.url}\n   #{result.snippet}"
+      |> Enum.flat_map(fn {result, rank} ->
+        case matches[result.url] do
+          nil ->
+            [entry_text(result, rank, "")]
+
+          [{^index, ^rank} | others] ->
+            refs =
+              for {i, _} <- Enum.uniq_by(others, &elem(&1, 0)), i != index, do: "[query:#{i}]"
+
+            suffix = if refs == [], do: "", else: " (also matched #{Enum.join(refs, ", ")})"
+            [entry_text(result, rank, suffix)]
+
+          _ ->
+            []
+        end
       end)
 
-    %{
-      kind: :query,
-      label: q,
-      url: nil,
-      text: "Query: #{q} (provider: #{provider})\n" <> answer <> entries
-    }
+    "Query: #{q} (provider: #{provider})\n" <> warning <> answer <> Enum.join(entries, "\n")
   end
 
-  defp fetch_pages(results) do
+  defp entry_text(entry, rank, suffix) do
+    "#{rank}. #{entry.title}#{suffix}\n   #{entry.url}\n   #{entry.snippet}"
+  end
+
+  defp fetch_pages(results, owner) do
     urls =
-      for {_, {:ok, %{response: %{results: entries}}}} <- results,
-          entry <- Enum.take(entries, 3),
+      for rank <- 0..2,
+          {_, {:ok, %{response: %{results: entries}}}} <- results,
+          entry = Enum.at(entries, rank),
+          entry != nil,
           do: entry.url
 
     urls
     |> Enum.uniq()
     |> Enum.take(8)
-    |> Parallel.map(&Fetch.get(&1, :readable), timeout: 30_000)
+    |> Parallel.map(&Fetch.cached_get(&1, :readable, owner), timeout: 30_000)
   end
 end

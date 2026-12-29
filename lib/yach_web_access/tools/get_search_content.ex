@@ -11,7 +11,7 @@ defmodule YachWebAccess.Tools.GetSearchContent do
     %{
       name: "get_search_content",
       description:
-        "Page through or search stored content from web_search or fetch_content by responseId.",
+        "Page through or search stored content by responseId. Use [query:N] or [url:N] as the zero-based queryIndex or urlIndex. findText merges nearby matches within limit.",
       parameters: %{
         "type" => "object",
         "required" => ["responseId"],
@@ -57,7 +57,7 @@ defmodule YachWebAccess.Tools.GetSearchContent do
 
       :error ->
         {:error,
-         "unknown responseId (only the last 50 results are kept, and they are lost on plugin restart)"}
+         "unknown responseId (up to 50 results or 64 MiB retained, lost on plugin restart)"}
     end
   end
 
@@ -102,7 +102,11 @@ defmodule YachWebAccess.Tools.GetSearchContent do
     doc =
       cond do
         Map.has_key?(args, "query") ->
-          Enum.find(queries, &(String.downcase(&1.label) == String.downcase(args["query"])))
+          query = args["query"]
+          folded = String.downcase(query)
+
+          Enum.find(queries, &(&1.label == query)) ||
+            Enum.find(queries, &(String.downcase(&1.label) == folded))
 
         Map.has_key?(args, "queryIndex") ->
           Enum.at(queries, args["queryIndex"])
@@ -135,29 +139,34 @@ defmodule YachWebAccess.Tools.GetSearchContent do
     length = String.length(doc.text)
     flags = if Map.get(args, "findMode", "case-insensitive") == "exact", do: "u", else: "ui"
 
-    output =
-      Enum.map_join(terms, "\n...\n", fn term ->
+    {ranges, missing} =
+      terms
+      |> Enum.flat_map(fn term ->
         regex = Regex.compile!(Regex.escape(term), flags)
-        matches = Regex.scan(regex, doc.text, return: :index) |> Enum.take(5)
 
-        if matches == [] do
-          "no match for \"#{term}\" (length #{length})"
-        else
-          Enum.map_join(matches, "\n...\n", fn [{byte_offset, byte_length}] ->
-            prefix = binary_part(doc.text, 0, byte_offset)
-            match = binary_part(doc.text, byte_offset, byte_length)
-            start = max(String.length(prefix) - 300, 0)
+        case find_matches(regex, doc.text) do
+          [] -> ["no match for \"#{term}\" (length #{length})"]
+          matches -> Enum.map(matches, &passage_range(doc.text, length, &1))
+        end
+      end)
+      |> Enum.split_with(&is_tuple/1)
 
-            String.slice(
-              doc.text,
-              start,
-              String.length(prefix) - start + String.length(match) + 300
-            )
-          end)
+    limit = min(Map.get(args, "limit", 8000), 8000)
+    label = String.slice(doc.label, 0, limit)
+    remaining = limit - String.length(label)
+    sections = merge_ranges(ranges) ++ missing
+
+    {parts, _, _} =
+      Enum.reduce_while(sections, {[label], "\n\n", remaining}, fn section, {parts, sep, left} ->
+        budget = left - byte_size(sep)
+
+        case render_section(section, doc.text, length, budget) do
+          "" -> {:halt, {parts, sep, left}}
+          body -> {:cont, {[body, sep | parts], "\n...\n", budget - String.length(body)}}
         end
       end)
 
-    {:ok, doc.label <> "\n\n" <> output}
+    {:ok, IO.iodata_to_binary(Enum.reverse(parts))}
   end
 
   defp render(doc, args) do
@@ -175,4 +184,54 @@ defmodule YachWebAccess.Tools.GetSearchContent do
        "#{doc.label}\nchars #{offset}-#{stop} of #{length}\n\n#{String.slice(doc.text, offset, limit)}#{more}"}
     end
   end
+
+  defp find_matches(regex, text) do
+    Stream.unfold(0, fn offset ->
+      case Regex.run(regex, text, return: :index, offset: offset) do
+        [{start, size}] -> {{start, start + size}, start + size}
+        nil -> nil
+      end
+    end)
+    |> Enum.take(5)
+  end
+
+  defp passage_range(text, length, {byte_start, byte_stop}) do
+    start = String.length(binary_part(text, 0, byte_start))
+    stop = String.length(binary_part(text, 0, byte_stop))
+
+    # A literal can start inside a grapheme, such as a combining accent.
+    {prefix, _} = String.split_at(text, start)
+    start = if byte_size(prefix) > byte_start, do: start - 1, else: start
+
+    {max(start - 300, 0), min(stop + 300, length), start}
+  end
+
+  defp merge_ranges(ranges) do
+    ranges
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {start, stop, hit}, [{prev_start, prev_stop, prev_hit} | rest] when start <= prev_stop ->
+        [{prev_start, max(stop, prev_stop), min(hit, prev_hit)} | rest]
+
+      range, acc ->
+        [range | acc]
+    end)
+    |> Enum.reverse()
+  end
+
+  defp render_section(_, _, _, budget) when budget <= 0, do: ""
+
+  defp render_section({start, stop, hit}, text, length, budget) do
+    available = budget - byte_size("chars #{stop}-#{stop} of #{length}\n\n")
+
+    if available > 0 do
+      start = max(start, hit - div(available, 2)) |> min(max(start, stop - available))
+      stop = min(stop, start + available)
+      "chars #{start}-#{stop} of #{length}\n\n" <> String.slice(text, start, stop - start)
+    else
+      ""
+    end
+  end
+
+  defp render_section(message, _, _, budget), do: String.slice(message, 0, budget)
 end

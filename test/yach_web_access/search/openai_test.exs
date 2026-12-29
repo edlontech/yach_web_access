@@ -137,6 +137,23 @@ defmodule YachWebAccess.Search.OpenAITest do
               }}
   end
 
+  test "ignores malformed output parts without discarding useful text" do
+    Tesla.Mock.mock(fn _ ->
+      json(200, %{
+        "output" => [
+          @search_call,
+          message(nil),
+          message([
+            %{"type" => "output_text", "text" => 42},
+            %{"type" => "output_text", "text" => "Elixir.", "annotations" => "invalid"}
+          ])
+        ]
+      })
+    end)
+
+    assert OpenAI.search("elixir", []) == {:ok, %{answer: "Elixir.", results: []}}
+  end
+
   test "errors when no web_search_call is present" do
     Tesla.Mock.mock(fn _ ->
       json(200, %{
@@ -201,6 +218,30 @@ defmodule YachWebAccess.Search.OpenAITest do
     assert OpenAI.search("elixir", server: server) == {:ok, %{answer: "Elixir.", results: []}}
   end
 
+  test "automatic routing asks the host for a plan token only once" do
+    System.delete_env("OPENAI_API_KEY")
+    server = self()
+    expect(Yach.SDK.Auth, :credential, fn %{server: ^server}, :chatgpt -> {:ok, "plan-token"} end)
+
+    expect(YachWebAccess.Search.Exa, :search, fn _, _ -> {:error, "no results"} end)
+
+    Tesla.Mock.mock(fn env ->
+      assert {"authorization", "Bearer plan-token"} in env.headers
+
+      sse([
+        %{"type" => "response.output_item.done", "item" => @search_call},
+        %{
+          "type" => "response.output_item.done",
+          "item" => message([%{"type" => "output_text", "text" => "Elixir."}])
+        },
+        %{"type" => "response.completed"}
+      ])
+    end)
+
+    assert {:ok, %{provider: "openai", response: %{answer: "Elixir."}}} =
+             YachWebAccess.Search.run("elixir", "auto", server: server)
+  end
+
   test "an API key wins over the plan token" do
     plan({:ok, "plan-token"})
 
@@ -222,6 +263,46 @@ defmodule YachWebAccess.Search.OpenAITest do
     end)
 
     assert OpenAI.search("elixir", server: server) == {:error, "openai request failed: no"}
+  end
+
+  test "rejects a truncated plan stream even when it contains useful output" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn _ ->
+      sse([%{"type" => "response.output_item.done", "item" => @search_call}])
+    end)
+
+    assert {:error, message} = OpenAI.search("elixir", server: server)
+    assert message =~ "response.completed"
+  end
+
+  test "rejects an incomplete plan response" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn _ ->
+      sse([
+        %{"type" => "response.output_item.done", "item" => @search_call},
+        %{"type" => "response.incomplete"}
+      ])
+    end)
+
+    assert {:error, message} = OpenAI.search("elixir", server: server)
+    assert message =~ "incomplete"
+  end
+
+  test "redacts the plan token echoed in a streamed failure" do
+    System.delete_env("OPENAI_API_KEY")
+    server = plan({:ok, "plan-token"})
+
+    Tesla.Mock.mock(fn _ -> sse([%{"type" => "error", "message" => "bad token plan-token"}]) end)
+
+    assert {:error, "openai request failed: " <> message} =
+             OpenAI.search("elixir", server: server)
+
+    assert message =~ "bad token"
+    refute message =~ "plan-token"
   end
 
   test "unavailable when signed out of ChatGPT and without a key" do

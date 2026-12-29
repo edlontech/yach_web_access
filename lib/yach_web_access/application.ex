@@ -7,6 +7,7 @@ defmodule YachWebAccess.Application do
     children = [
       {Quiver.Supervisor,
        name: YachWebAccess.Quiver, pools: %{default: [size: 10, connect_timeout: 10_000]}},
+      {Task.Supervisor, name: YachWebAccess.Tasks},
       YachWebAccess.Store
     ]
 

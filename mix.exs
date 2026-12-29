@@ -24,6 +24,7 @@ defmodule YachWebAccess.MixProject do
       {:yach_sdk, path: "../yach/apps/yach_sdk"},
       {:tesla, "~> 1.23"},
       {:quiver, "~> 0.4"},
+      {:mint, "~> 1.12"},
       {:floki, "~> 0.38"},
       {:html2markdown, "~> 0.3.2"},
       {:hush_os_keychain, "~> 0.1"},

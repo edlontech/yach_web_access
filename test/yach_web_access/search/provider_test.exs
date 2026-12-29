@@ -11,6 +11,16 @@ defmodule YachWebAccess.Search.ProviderTest do
     refute message =~ "secret-key"
   end
 
+  test "stream errors are redacted before truncation" do
+    detail = String.duplicate("é", 297) <> "secret-key"
+
+    assert {:error, "openai request failed: " <> rest} =
+             Provider.request_error("openai", detail, "secret-key")
+
+    assert String.length(rest) == 300
+    refute rest =~ "sec"
+  end
+
   test "error bodies are truncated to 300 valid UTF-8 characters" do
     body = String.duplicate("a", 299) <> "é" <> "tail"
 

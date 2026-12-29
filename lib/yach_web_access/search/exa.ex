@@ -21,10 +21,22 @@ defmodule YachWebAccess.Search.Exa do
   def available?(_opts), do: true
 
   @impl true
-  def search(query, opts) do
-    case Credentials.fetch(:exa, opts[:settings]) do
-      {:ok, key} -> api_search(query, opts, key)
-      :error -> mcp_search(query, opts)
+  def search(query, opts), do: search(query, opts, credential(opts))
+
+  @doc false
+  def credential(opts), do: Credentials.fetch(:exa, opts[:settings])
+
+  @doc false
+  def search(query, opts, {:ok, key}), do: api_search(query, opts, key)
+
+  def search(query, opts, :error) do
+    with {:ok, response} <- mcp_search(query, opts) do
+      response =
+        if opts[:recency],
+          do: Map.put(response, :warning, "Keyless Exa ignored the requested recency filter."),
+          else: response
+
+      {:ok, response}
     end
   end
 
@@ -43,7 +55,12 @@ defmodule YachWebAccess.Search.Exa do
 
     case Tesla.post(client, "/search", body) do
       {:ok, %{status: 200, body: %{"results" => results}}} ->
-        {:ok, %{answer: nil, results: Enum.map(results, &api_result/1)}}
+        results =
+          for %{"url" => url} = item <- Provider.list(results), is_binary(url) and url != "" do
+            api_result(item, url)
+          end
+
+        {:ok, %{answer: nil, results: results}}
 
       other ->
         Provider.http_error(name(), other, key)
@@ -66,15 +83,15 @@ defmodule YachWebAccess.Search.Exa do
         Date.utc_today() |> Date.add(-Map.fetch!(@recency_days, recency)) |> Date.to_iso8601()
     }
 
-  defp api_result(result) do
+  defp api_result(result, url) do
     snippet =
       case result do
-        %{"highlights" => [first | _]} -> first
+        %{"highlights" => [first | _]} when is_binary(first) -> first
         %{"text" => text} when is_binary(text) -> String.slice(text, 0, 300)
         _ -> ""
       end
 
-    %{title: result["title"] || "", url: result["url"], snippet: snippet}
+    %{title: Provider.text(result["title"]), url: url, snippet: snippet}
   end
 
   defp mcp_search(query, opts) do
@@ -125,8 +142,12 @@ defmodule YachWebAccess.Search.Exa do
     end)
   end
 
-  defp mcp_result(%{"error" => error}),
-    do: {:error, "exa mcp error: #{error["message"] || inspect(error)}"}
+  defp rpc_response(_body), do: nil
+
+  defp mcp_result(%{"error" => %{"message" => message}}) when is_binary(message),
+    do: {:error, "exa mcp error: #{message}"}
+
+  defp mcp_result(%{"error" => error}), do: {:error, "exa mcp error: #{inspect(error)}"}
 
   defp mcp_result(%{"result" => %{"_meta" => %{"ai.exa/rateLimited" => true}}}),
     do: {:error, @rate_limited}
@@ -144,7 +165,7 @@ defmodule YachWebAccess.Search.Exa do
   defp mcp_result(_), do: {:error, "exa mcp returned an empty response"}
 
   defp content_text(result) do
-    Enum.find_value(result["content"] || [], fn
+    Enum.find_value(Provider.list(result["content"]), fn
       %{"type" => "text", "text" => text} when is_binary(text) ->
         if String.trim(text) == "", do: nil, else: String.trim(text)
 

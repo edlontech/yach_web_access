@@ -85,6 +85,19 @@ defmodule YachWebAccess.Search.BraveTest do
               }}
   end
 
+  test "ignores malformed entries and safely defaults invalid descriptions" do
+    Tesla.Mock.mock(fn _ ->
+      json(200, %{
+        "web" => %{
+          "results" => [nil, %{"title" => "A", "url" => "https://a.dev", "description" => 42}]
+        }
+      })
+    end)
+
+    assert {:ok, %{results: [%{title: "A", url: "https://a.dev", snippet: ""}]}} =
+             Brave.search("elixir", [])
+  end
+
   test "429 returns an HTTP error without the key" do
     Tesla.Mock.mock(fn _ ->
       %Tesla.Env{status: 429, body: "rate limited for secret-key"}

@@ -72,6 +72,28 @@ defmodule YachWebAccess.Search.ExaTest do
     %{title: "Second Result", url: "https://second.dev", snippet: "Second highlight"}
   ]
 
+  test "auto prefers recency support over keyless Exa" do
+    Tesla.Mock.mock(fn env ->
+      assert env.url == "https://api.openai.com/v1/responses"
+      assert JSON.decode!(env.body)["instructions"] =~ "Prefer sources from the past week."
+
+      json(200, %{
+        "output" => [
+          %{"type" => "web_search_call"},
+          %{"type" => "message", "content" => [%{"type" => "output_text", "text" => "Recent."}]}
+        ]
+      })
+    end)
+
+    assert {:ok, %{provider: "openai", response: %{answer: "Recent."} = response}} =
+             YachWebAccess.Search.run("elixir", "auto",
+               recency: :week,
+               settings: %{"openai_api_key" => "test-key"}
+             )
+
+    refute Map.has_key?(response, :warning)
+  end
+
   test "keyless search parses an SSE MCP response" do
     Tesla.Mock.mock(fn env ->
       assert env.method == :post
@@ -92,8 +114,29 @@ defmodule YachWebAccess.Search.ExaTest do
       sse(200, mcp_result(@mcp_text))
     end)
 
-    assert Exa.search("elixir", num_results: 2, recency: :week) ==
-             {:ok, %{answer: nil, results: @mcp_expected}}
+    assert {:ok, %{provider: "exa", response: response}} =
+             YachWebAccess.Search.run("elixir", "exa", num_results: 2, recency: :week)
+
+    assert %{answer: nil, results: @mcp_expected, warning: warning} = response
+    assert warning =~ "recency filter"
+  end
+
+  test "auto warns when recency-aware searches fail and keyless Exa is used" do
+    Tesla.Mock.mock(fn
+      %{url: "https://mcp.exa.ai/mcp?tools=web_search_exa"} -> json(200, mcp_result(@mcp_text))
+      _ -> %Tesla.Env{status: 503, body: "unavailable"}
+    end)
+
+    settings = %{
+      "openai_api_key" => "test-key",
+      "perplexity_api_key" => "test-key",
+      "brave_api_key" => "test-key"
+    }
+
+    assert {:ok, %{provider: "exa", response: %{results: @mcp_expected, warning: warning}}} =
+             YachWebAccess.Search.run("elixir", "auto", recency: :week, settings: settings)
+
+    assert warning =~ "recency filter"
   end
 
   test "keyless search parses a plain JSON MCP response" do
@@ -147,6 +190,19 @@ defmodule YachWebAccess.Search.ExaTest do
     end)
 
     assert Exa.search("elixir", []) == {:error, "exa mcp error: boom"}
+  end
+
+  test "keyed search treats null results as empty" do
+    System.put_env("EXA_API_KEY", "secret-key")
+    Tesla.Mock.mock(fn _ -> json(200, %{"results" => nil}) end)
+
+    assert Exa.search("elixir", []) == {:ok, %{answer: nil, results: []}}
+  end
+
+  test "keyless search rejects non-list MCP content" do
+    Tesla.Mock.mock(fn _ -> json(200, %{"result" => %{"content" => "invalid"}}) end)
+
+    assert Exa.search("elixir", []) == {:error, "exa mcp returned empty content"}
   end
 
   test "HTTP error message excludes the key" do

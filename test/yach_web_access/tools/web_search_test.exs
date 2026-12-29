@@ -27,6 +27,52 @@ defmodule YachWebAccess.Tools.WebSearchTest do
     assert output =~ text
   end
 
+  test "lists a shared source once, links matching query indices, and keeps both full docs" do
+    stub(Search, :run, fn query, _, _ ->
+      entries =
+        for path <- ["shared", query] do
+          %{title: "Title for #{query}/#{path}", url: "https://example.com/#{path}", snippet: ""}
+        end
+
+      {:ok, %{provider: "exa", response: %{answer: "Answer for #{query}", results: entries}}}
+    end)
+
+    assert {:ok, output} = WebSearch.call(%{"queries" => ["one", "two"]}, %{})
+    assert output =~ "[query:0] Query: one"
+    assert output =~ "[query:1] Query: two"
+    assert output =~ "also matched [query:1]"
+    assert length(:binary.matches(output, "https://example.com/shared")) == 1
+    assert output =~ "Title for one/shared"
+    refute output =~ "Title for two/shared"
+    assert output =~ "2. Title for two/two"
+    assert output =~ "Answer for two"
+
+    [_, id] = Regex.run(~r/responseId: ([^\n]+)/, output)
+    assert {:ok, [%{label: "one", text: first}, %{label: "two", text: second}]} = Store.get(id)
+    assert first =~ "1. Title for one/shared"
+    assert second =~ "1. Title for two/shared"
+    assert second =~ "https://example.com/shared"
+    refute first =~ "also matched"
+  end
+
+  test "keeps a recency warning in the preview and stored query text" do
+    warning = "Keyless Exa ignored the recency filter."
+    answer = String.duplicate("a", 9000)
+
+    stub(Search, :run, fn _, _, _ ->
+      {:ok, %{provider: "exa", response: %{answer: answer, results: [], warning: warning}}}
+    end)
+
+    assert {:ok, output} = WebSearch.call(%{"query" => "news", "recencyFilter" => "day"}, %{})
+    assert output =~ "Warning: #{warning}"
+    assert output =~ "[truncated,"
+
+    [_, id] = Regex.run(~r/responseId: ([^\n]+)/, output)
+    assert {:ok, [%{text: text}]} = Store.get(id)
+    assert text =~ "Warning: #{warning}"
+    assert text =~ answer
+  end
+
   test "merges and deduplicates queries and passes options" do
     parent = self()
 
@@ -93,6 +139,8 @@ defmodule YachWebAccess.Tools.WebSearchTest do
 
     assert {:ok, output} = WebSearch.call(%{"queries" => ["bad", "good"]}, %{})
     assert output =~ "Query: bad failed: unavailable"
+    assert output =~ "[query:0] Query: good"
+    refute output =~ "[query:1]"
     assert {:error, "bad: unavailable"} = WebSearch.call(%{"query" => "bad"}, %{})
   end
 
@@ -117,15 +165,21 @@ defmodule YachWebAccess.Tools.WebSearchTest do
     assert {:ok, output} =
              WebSearch.call(%{"queries" => ["one", "two"], "includeContent" => true}, %{})
 
-    assert output =~ "- https://example.com/1 (4 chars)"
+    assert output =~ "- [url:0] https://example.com/1 (4 chars)"
     assert output =~ "- https://example.com/2 failed: failed"
+    assert output =~ "- [url:1] https://example.com/3 (4 chars)"
+    refute output =~ "[url:2]"
     assert_received {:fetch, "https://example.com/1"}
     assert_received {:fetch, "https://example.com/2"}
     assert_received {:fetch, "https://example.com/3"}
     refute_received {:fetch, _}
     [_, id] = Regex.run(~r/responseId: ([^\n]+)/, output)
     assert {:ok, docs} = Store.get(id)
-    assert Enum.count(docs, &(&1.kind == :page)) == 2
+
+    assert for(doc <- docs, doc.kind == :page, do: doc.url) == [
+             "https://example.com/1",
+             "https://example.com/3"
+           ]
   end
 
   test "includeContent preserves search results when a page has an empty body" do
@@ -156,7 +210,7 @@ defmodule YachWebAccess.Tools.WebSearchTest do
     assert text =~ "1. Title"
   end
 
-  test "limits page fetching to eight URLs with a 30 second timeout" do
+  test "fetches up to eight URLs round-robin with a 30 second timeout" do
     parent = self()
 
     stub(Search, :run, fn query, _, _ ->
@@ -177,14 +231,17 @@ defmodule YachWebAccess.Tools.WebSearchTest do
       Mimic.call_original(YachWebAccess.Parallel, :map, [items, fun, opts])
     end)
 
-    queries = Enum.map(1..10, &to_string/1)
-    assert {:ok, _} = WebSearch.call(%{"queries" => queries, "includeContent" => true}, %{})
+    queries = Enum.map(1..4, &to_string/1)
+    assert {:ok, output} = WebSearch.call(%{"queries" => queries, "includeContent" => true}, %{})
     assert_received {:page_options, [timeout: 30_000]}
 
-    for {q, n} <- [{1, 1}, {1, 2}, {1, 3}, {2, 1}, {2, 2}, {2, 3}, {3, 1}, {3, 2}] do
-      url = "https://example.com/#{q}/#{n}"
-      assert_received {:fetch, ^url}
-    end
+    expected = for n <- 1..2, q <- 1..4, do: "https://example.com/#{q}/#{n}"
+
+    assert Regex.scan(~r/https:\/\/example\.com\/\d\/\d(?= \(4 chars\))/, output)
+           |> List.flatten() ==
+             expected
+
+    for url <- expected, do: assert_received({:fetch, ^url})
 
     refute_received {:fetch, _}
   end

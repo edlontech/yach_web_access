@@ -22,15 +22,22 @@ defmodule YachWebAccess.Tools.FetchContent do
   end
 
   @impl true
-  def call(args, _context) when is_map(args) do
+  def call(args, context) when is_map(args) do
     urls = urls(args)
     mode = Map.get(args, "mode", "readable")
 
     cond do
-      urls == [] -> {:error, "url or urls is required"}
-      length(urls) > 10 -> {:error, "at most 10 urls per call"}
-      mode not in ["readable", "raw"] -> {:error, "mode must be readable or raw"}
-      true -> fetch(urls, if(mode == "raw", do: :raw, else: :readable))
+      urls == [] ->
+        {:error, "url or urls is required"}
+
+      length(urls) > 10 ->
+        {:error, "at most 10 urls per call"}
+
+      mode not in ["readable", "raw"] ->
+        {:error, "mode must be readable or raw"}
+
+      true ->
+        fetch(urls, if(mode == "raw", do: :raw, else: :readable), context[:server] || self())
     end
   end
 
@@ -47,31 +54,33 @@ defmodule YachWebAccess.Tools.FetchContent do
     |> Enum.uniq()
   end
 
-  defp fetch(urls, mode) do
-    results = Parallel.map(urls, &Fetch.get(&1, mode))
+  defp fetch(urls, mode, owner) do
+    results = Parallel.map(urls, &Fetch.cached_get(&1, mode, owner))
 
     docs =
       for {url, {:ok, page}} <- results do
-        %{kind: :page, label: url, url: page.url, text: page.text}
+        Store.page_doc(url, page, mode, owner)
       end
 
     if docs == [] do
       {:error,
        Enum.map_join(results, "\n", fn {url, {:error, reason}} -> "#{url}: #{reason}" end)}
     else
-      id = Store.put(docs)
-      budget = div(8000, length(docs))
+      with id when is_binary(id) <- Store.put(docs) do
+        indices = docs |> Enum.map(& &1.label) |> Enum.with_index() |> Map.new()
+        budget = div(8000, length(docs))
 
-      output =
-        Enum.map_join(results, fn
-          {url, {:ok, page}} ->
-            "\n## #{page.title || url}\n#{page.url}\n#{Format.cap(page.text, budget, id)}\n"
+        output =
+          Enum.map_join(results, fn
+            {url, {:ok, page}} ->
+              "\n[url:#{indices[url]}]\n## #{page.title || url}\n#{page.url}\n#{Format.cap(page.text, budget, id)}\n"
 
-          {url, {:error, reason}} ->
-            "\n## #{url}\nfailed: #{reason}\n"
-        end)
+            {url, {:error, reason}} ->
+              "\n## #{url}\nfailed: #{reason}\n"
+          end)
 
-      {:ok, "responseId: #{id}\n" <> output}
+        {:ok, "responseId: #{id}\n" <> output}
+      end
     end
   end
 end

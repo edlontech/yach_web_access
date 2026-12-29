@@ -26,6 +26,29 @@ defmodule YachWebAccess.FetchTest do
     refute text =~ "<p>"
   end
 
+  test "halts streamed downloads at 5 MiB and skips unsupported bodies" do
+    chunk = :binary.copy("x", 1024 * 1024)
+
+    Tesla.Mock.mock(fn
+      %{url: "https://example.com/large"} ->
+        data =
+          Stream.map(1..7, fn n ->
+            assert n <= 6
+            chunk
+          end)
+
+        %Tesla.Env{status: 200, headers: [{"content-type", "text/plain"}], body: data}
+
+      _ ->
+        data = Stream.repeatedly(fn -> flunk("should not read binary body") end)
+        %Tesla.Env{status: 200, headers: [{"content-type", "application/pdf"}], body: data}
+    end)
+
+    assert {:error, reason} = Fetch.get("https://example.com/large", :raw)
+    assert reason =~ "5 MiB"
+    assert {:error, "unsupported content type" <> _} = Fetch.get("https://example.com/book", :raw)
+  end
+
   test "raw mode returns the body unchanged" do
     page = "<html><head><title>Hello</title></head><body><p>World</p></body></html>"
     json = ~s({"a":1})
@@ -70,6 +93,23 @@ defmodule YachWebAccess.FetchTest do
     assert {:error, "blocked address" <> _} = Fetch.get("https://example.com/", :readable)
     assert_received {:requested, "https://example.com/"}
     refute_received {:requested, _}
+  end
+
+  test "each redirect uses its checked IP and original hostname" do
+    expect(YachWebAccess.SSRF, :resolve, fn "example.com" -> {:ok, [{93, 184, 216, 34}]} end)
+    expect(YachWebAccess.SSRF, :resolve, fn "docs.example.com" -> {:ok, [{93, 184, 216, 35}]} end)
+
+    Tesla.Mock.mock(fn
+      %{url: "https://example.com/start", opts: opts} ->
+        assert opts[:address] == {93, 184, 216, 34}
+        %Tesla.Env{status: 302, headers: [{"location", "https://docs.example.com/"}]}
+
+      %{url: "https://docs.example.com/", opts: opts} ->
+        assert opts[:address] == {93, 184, 216, 35}
+        html("<p>docs</p>")
+    end)
+
+    assert {:ok, _} = Fetch.get("https://example.com/start", :raw)
   end
 
   test "follows a relative redirect" do

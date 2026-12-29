@@ -33,12 +33,18 @@ defmodule YachWebAccess.SSRF do
 
   @doc "Checks a URL's scheme and destination addresses."
   @spec check(URI.t()) :: :ok | {:error, String.t()}
-  def check(%URI{scheme: scheme}) when scheme not in ["http", "https"],
+  def check(uri) do
+    with {:ok, _address} <- destination(uri), do: :ok
+  end
+
+  @doc "Returns a checked IP to use for this connection without resolving the host again."
+  @spec destination(URI.t()) :: {:ok, :inet.ip_address()} | {:error, String.t()}
+  def destination(%URI{scheme: scheme}) when scheme not in ["http", "https"],
     do: {:error, "unsupported scheme: #{scheme}"}
 
-  def check(%URI{host: host}) when host in [nil, ""], do: {:error, "missing host"}
+  def destination(%URI{host: host}) when host in [nil, ""], do: {:error, "missing host"}
 
-  def check(%URI{host: host}) do
+  def destination(%URI{host: host}) do
     name = String.downcase(host)
 
     if name == "localhost" or String.ends_with?(name, ".localhost") do
@@ -57,9 +63,12 @@ defmodule YachWebAccess.SSRF do
         {:error, _} ->
           {:error, "cannot resolve #{host}"}
 
-        {:ok, addresses} ->
+        {:ok, []} ->
+          {:error, "cannot resolve #{host}"}
+
+        {:ok, [first | _] = addresses} ->
           case Enum.find(addresses, &blocked?/1) do
-            nil -> :ok
+            nil -> {:ok, first}
             ip -> {:error, "blocked address #{:inet.ntoa(ip)} for #{host}"}
           end
       end

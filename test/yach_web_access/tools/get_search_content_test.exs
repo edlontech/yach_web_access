@@ -37,6 +37,19 @@ defmodule YachWebAccess.Tools.GetSearchContentTest do
     end
   end
 
+  test "prefers an exact query label before a case-insensitive match" do
+    id =
+      Store.put([
+        %{kind: :query, label: "US", url: nil, text: "country"},
+        %{kind: :query, label: "us", url: nil, text: "pronoun"}
+      ])
+
+    for {query, expected} <- [{"US", "country"}, {"us", "pronoun"}, {"Us", "country"}] do
+      assert {:ok, output} = GetSearchContent.call(%{"responseId" => id, "query" => query}, %{})
+      assert output =~ expected
+    end
+  end
+
   test "bad selector lists available docs" do
     id =
       Store.put([
@@ -51,7 +64,7 @@ defmodule YachWebAccess.Tools.GetSearchContentTest do
 
   test "unknown responseId explains retention and missing IDs fail" do
     assert {:error,
-            "unknown responseId (only the last 50 results are kept, and they are lost on plugin restart)"} =
+            "unknown responseId (up to 50 results or 64 MiB retained, lost on plugin restart)"} =
              GetSearchContent.call(%{"responseId" => "unknown"}, %{})
 
     assert {:error, "responseId is required"} = GetSearchContent.call(%{}, %{})
@@ -93,6 +106,71 @@ defmodule YachWebAccess.Tools.GetSearchContentTest do
     assert {:ok, passage} = GetSearchContent.call(%{"responseId" => id, "findText" => "😀"}, %{})
     assert String.valid?(passage)
     assert passage =~ "é中😀abc"
+  end
+
+  test "findText applies one character budget to the whole response" do
+    terms = Enum.map(1..10, &"[term#{&1}]")
+    text = Enum.join(terms ++ terms, String.duplicate("é", 601))
+    id = Store.put([%{kind: :query, label: "界", url: nil, text: text}])
+    args = %{"responseId" => id, "findText" => terms}
+
+    assert {:ok, short} = GetSearchContent.call(Map.put(args, "limit", 100), %{})
+    assert short =~ "[term1]"
+    assert String.length(short) <= 100
+
+    assert {:ok, tiny} = GetSearchContent.call(Map.put(args, "limit", 1), %{})
+    assert tiny == "界"
+
+    assert {:ok, default} = GetSearchContent.call(args, %{})
+    assert {:ok, capped} = GetSearchContent.call(Map.put(args, "limit", 9000), %{})
+    assert capped == default
+    assert String.length(capped) <= 8000
+
+    missing_args = Map.merge(args, %{"findText" => ["absent", "missing"], "limit" => 50})
+    assert {:ok, missing} = GetSearchContent.call(missing_args, %{})
+    assert missing =~ "no match for \"absent\""
+    assert String.length(missing) <= 50
+  end
+
+  test "findText merges overlapping passages at grapheme offsets" do
+    prefix = String.duplicate("é", 302)
+    tail = "e\u0301α" <> String.duplicate("中", 299) <> "!"
+    id = Store.put([%{kind: :query, label: "q", url: nil, text: prefix <> tail}])
+
+    assert {:ok, output} =
+             GetSearchContent.call(%{"responseId" => id, "findText" => ["α", "\u0301"]}, %{})
+
+    assert output == "q\n\nchars 2-604 of 604\n\n" <> String.duplicate("é", 300) <> tail
+  end
+
+  test "findText shows only the first five matches per term" do
+    gap = String.duplicate(".", 601)
+    text = Enum.map_join(1..6, gap, &"hit#{&1}") <> gap <> "other term"
+    id = Store.put([%{kind: :query, label: "q", url: nil, text: text}])
+
+    assert {:ok, output} =
+             GetSearchContent.call(
+               %{"responseId" => id, "findText" => ["hit", "other term"]},
+               %{}
+             )
+
+    assert output =~ "hit5"
+    refute output =~ "hit6"
+    assert output =~ "other term"
+  end
+
+  test "findText reports the shown range when context is clipped" do
+    text = String.duplicate("é", 601) <> "hit" <> String.duplicate("é", 400)
+    id = Store.put([%{kind: :query, label: "q", url: nil, text: text}])
+
+    assert {:ok, output} =
+             GetSearchContent.call(%{"responseId" => id, "findText" => "hit", "limit" => 50}, %{})
+
+    assert [_, start, stop, passage] = Regex.run(~r/chars (\d+)-(\d+) of 1004\n\n(.*)/u, output)
+    assert passage =~ "hit"
+    start = String.to_integer(start)
+    stop = String.to_integer(stop)
+    assert passage == String.slice(text, start, stop - start)
   end
 
   test "validates arguments and caps the limit" do

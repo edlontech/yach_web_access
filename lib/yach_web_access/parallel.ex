@@ -6,7 +6,7 @@ defmodule YachWebAccess.Parallel do
           [{term(), {:ok, term()} | {:error, String.t()}}]
   def map(items, fun, opts \\ []) do
     results =
-      Task.async_stream(items, fun,
+      Task.Supervisor.async_stream_nolink(YachWebAccess.Tasks, items, fun,
         max_concurrency: 4,
         timeout: Keyword.get(opts, :timeout, 60_000),
         on_timeout: :kill_task,
@@ -16,6 +16,7 @@ defmodule YachWebAccess.Parallel do
     Enum.zip_with(items, results, fn
       item, {:ok, result} -> {item, result}
       item, {:exit, :timeout} -> {item, {:error, "timed out"}}
+      item, {:exit, _reason} -> {item, {:error, "worker failed"}}
     end)
   end
 end

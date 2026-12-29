@@ -102,6 +102,61 @@ defmodule YachWebAccess.Tools.FetchContentTest do
     refute_received :fetched
   end
 
+  test "reuses readable pages from search but not for raw mode or another session" do
+    url = "https://example.com/cached"
+    parent = self()
+
+    stub(YachWebAccess.Search, :run, fn _, _, _ ->
+      entry = %{url: url, title: "example", snippet: ""}
+      {:ok, %{provider: "exa", response: %{answer: nil, results: [entry]}}}
+    end)
+
+    Tesla.Mock.mock(fn _ ->
+      send(parent, :download)
+      %Tesla.Env{status: 200, headers: [{"content-type", "text/plain"}], body: "page"}
+    end)
+
+    context = %{server: self()}
+
+    assert {:ok, _} =
+             YachWebAccess.Tools.WebSearch.call(
+               %{"query" => "cached", "includeContent" => true},
+               context
+             )
+
+    assert_received :download
+    assert {:ok, output} = FetchContent.call(%{"url" => url}, context)
+    assert output =~ "[url:0]"
+    assert output =~ "page"
+    refute_received :download
+    assert {:ok, _} = FetchContent.call(%{"url" => url, "mode" => "raw"}, context)
+    assert_received :download
+
+    assert {:ok, _} =
+             FetchContent.call(%{"url" => url}, %{server: Process.whereis(YachWebAccess.Store)})
+
+    assert_received :download
+  end
+
+  test "does not reuse responses marked no-store" do
+    parent = self()
+
+    Tesla.Mock.mock(fn _ ->
+      send(parent, :download)
+
+      %Tesla.Env{
+        status: 200,
+        headers: [{"content-type", "text/plain"}, {"cache-control", "no-store"}],
+        body: "private"
+      }
+    end)
+
+    for _ <- 1..2 do
+      assert {:ok, _} = FetchContent.call(%{"url" => "https://example.com/private"}, %{})
+      assert_received :download
+    end
+  end
+
   test "missing arguments, more than 10 urls, and a bad mode return errors" do
     assert {:error, "url or urls is required"} = FetchContent.call(%{}, %{})
     assert {:error, "url or urls is required"} = FetchContent.call(nil, %{})

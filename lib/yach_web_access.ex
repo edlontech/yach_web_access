@@ -16,7 +16,8 @@ defmodule YachWebAccess do
           key: "provider",
           type: {:enum, ["auto" | YachWebAccess.Search.providers()]},
           default: "auto",
-          doc: "search provider when the model names none; auto tries each that has a key"
+          doc:
+            "search provider when the model names none; auto tries available providers, including keyless Exa"
         },
         %{
           key: "num_results",

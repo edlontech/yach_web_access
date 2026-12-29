@@ -2,14 +2,14 @@ defmodule YachWebAccess.Fetch do
   @moduledoc """
   Fetches one URL behind the SSRF guard and returns readable Markdown or the raw text body.
 
-  Redirects are followed by hand so every hop is checked by `YachWebAccess.SSRF.check/1`
+  Redirects are followed by hand so every hop is checked by `YachWebAccess.SSRF.destination/1`
   before it is requested.
 
   Bodies labelled `iso-8859-1`, `latin1` or `windows-1252` are decoded as windows-1252, as the
   WHATWG Encoding standard specifies. All bodies are then repaired to valid UTF-8.
   """
 
-  alias YachWebAccess.{Extract, HTTP, SSRF}
+  alias YachWebAccess.{Extract, HTTP, SSRF, Store}
 
   @headers [
     {"user-agent", "yach_web_access/0.1"},
@@ -48,22 +48,48 @@ defmodule YachWebAccess.Fetch do
     0x9F => 0x0178
   }
 
-  @type page :: %{url: String.t(), title: String.t() | nil, text: String.t()}
+  @type page :: %{
+          optional(:expires_at) => integer(),
+          url: String.t(),
+          title: String.t() | nil,
+          text: String.t()
+        }
+
+  @doc "Reuses an unexpired page in the caller's store before fetching it."
+  @spec cached_get(String.t(), :readable | :raw, pid()) :: {:ok, page()} | {:error, String.t()}
+  def cached_get(url, mode, owner) do
+    Store.cached_page(url, mode, owner) || __MODULE__.get(url, mode)
+  end
 
   @doc "Fetches `url` and returns its final URL, title and text in `:readable` or `:raw` mode."
   @spec get(String.t(), :readable | :raw) :: {:ok, page()} | {:error, String.t()}
   def get(url, mode) do
-    client = HTTP.client("", @headers, json: false)
+    client = HTTP.client("", @headers, json: false, read_body?: &read_body?/1)
 
     with {:ok, final_url, env} <- follow(client, url, @max_redirects) do
-      [type | params] =
-        (Tesla.get_header(env, "content-type") || "")
-        |> String.downcase()
-        |> String.split(";")
-        |> Enum.map(&String.trim/1)
+      [type | params] = content_type(env)
 
-      render(mode, kind(type), type, final_url, decode(env.body, params))
+      with {:ok, page} <- render(mode, kind(type), type, final_url, decode(env.body, params)) do
+        if final_url == url and env.status == 200 and cacheable?(env) do
+          {:ok, Map.put(page, :expires_at, System.monotonic_time(:second) + 60)}
+        else
+          {:ok, page}
+        end
+      end
     end
+  end
+
+  defp cacheable?(env) do
+    Enum.all?(["cache-control", "set-cookie", "expires"], &is_nil(Tesla.get_header(env, &1)))
+  end
+
+  defp read_body?(env), do: env.status in 200..299 and kind(hd(content_type(env))) != :unsupported
+
+  defp content_type(env) do
+    (Tesla.get_header(env, "content-type") || "")
+    |> String.downcase()
+    |> String.split(";")
+    |> Enum.map(&String.trim/1)
   end
 
   defp decode(nil, params), do: decode("", params)
@@ -88,8 +114,8 @@ defmodule YachWebAccess.Fetch do
   defp follow(client, url, redirects) do
     uri = URI.parse(url)
 
-    with :ok <- SSRF.check(uri) do
-      case Tesla.get(client, url) do
+    with {:ok, address} <- SSRF.destination(uri) do
+      case Tesla.get(client, url, opts: [address: address]) do
         {:ok, %{status: status} = env} when status in [301, 302, 303, 307, 308] ->
           case Tesla.get_header(env, "location") do
             nil ->
@@ -105,6 +131,9 @@ defmodule YachWebAccess.Fetch do
         {:ok, %{status: status}} ->
           {:error, "HTTP #{status} from #{url}"}
 
+        {:error, :response_too_large} ->
+          {:error, "response exceeds 5 MiB at #{url}"}
+
         {:error, reason} ->
           {:error, "fetch failed for #{url}: #{inspect(reason)}"}
       end
@@ -112,7 +141,7 @@ defmodule YachWebAccess.Fetch do
   end
 
   defp render(:readable, :html, _type, url, body) do
-    case Extract.to_markdown(body) do
+    case Extract.to_markdown(body, url) do
       %{markdown: ""} -> {:error, "no readable content at #{url}; try mode \"raw\""}
       %{title: title, markdown: markdown} -> {:ok, %{url: url, title: title, text: markdown}}
     end

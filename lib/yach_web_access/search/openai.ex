@@ -75,27 +75,40 @@ defmodule YachWebAccess.Search.OpenAI do
         parse(output, num_results)
 
       {:ok, %{status: 200, body: events}} when is_binary(events) and plan? ->
-        with {:ok, output} <- stream_output(events), do: parse(output, num_results)
+        with {:ok, output} <- stream_output(events, key), do: parse(output, num_results)
 
       other ->
         Provider.http_error(name(), other, key)
     end
   end
 
-  defp stream_output(events) do
+  defp stream_output(events, key) do
     events =
       for line <- String.split(events, ["\r\n", "\n"]),
           "data:" <> data <- [line],
           {:ok, %{} = event} <- [JSON.decode(String.trim(data))],
           do: event
 
-    case Enum.find(events, &(&1["type"] in ["error", "response.failed"])) do
+    case Enum.find(events, &(&1["type"] in ["error", "response.failed", "response.incomplete"])) do
+      %{"type" => "response.incomplete"} ->
+        {:error, "openai response incomplete"}
+
       nil ->
-        {:ok, for(%{"type" => "response.output_item.done", "item" => item} <- events, do: item)}
+        if Enum.any?(events, &match?(%{"type" => "response.completed"}, &1)) do
+          {:ok, for(%{"type" => "response.output_item.done", "item" => item} <- events, do: item)}
+        else
+          {:error, "openai stream ended before response.completed"}
+        end
 
       failed ->
-        error = get_in(failed, ["response", "error"]) || failed["error"] || failed
-        {:error, "openai request failed: #{error["message"] || "unknown error"}"}
+        error =
+          case failed do
+            %{"response" => %{"error" => %{} = error}} -> error
+            %{"error" => %{} = error} -> error
+            _ -> failed
+          end
+
+        Provider.request_error(name(), Provider.text(error["message"], "unknown error"), key)
     end
   end
 
@@ -126,20 +139,27 @@ defmodule YachWebAccess.Search.OpenAI do
     if Enum.any?(output, &match?(%{"type" => "web_search_call"}, &1)) do
       parts =
         for %{"type" => "message", "content" => content} <- output,
-            %{"type" => "output_text", "text" => _} = part <- content,
+            %{"type" => "output_text", "text" => text} = part <- Provider.list(content),
+            is_binary(text),
             do: part
 
       answer = parts |> Enum.map_join("\n", & &1["text"]) |> String.trim()
 
       results =
         for part <- parts,
-            %{"type" => "url_citation", "url" => url} = citation <- part["annotations"] || [] do
+            %{"type" => "url_citation", "url" => url} = citation <-
+              Provider.list(part["annotations"]),
+            is_binary(url) and url != "" do
           {url, citation, part["text"]}
         end
         |> Enum.uniq_by(&elem(&1, 0))
         |> Enum.take(num_results)
         |> Enum.map(fn {url, citation, text} ->
-          %{title: citation["title"] || url, url: url, snippet: snippet(text, citation)}
+          %{
+            title: Provider.text(citation["title"], url),
+            url: url,
+            snippet: snippet(text, citation)
+          }
         end)
 
       {:ok, %{answer: answer, results: results}}
@@ -149,7 +169,7 @@ defmodule YachWebAccess.Search.OpenAI do
   end
 
   defp snippet(text, %{"start_index" => first, "end_index" => last})
-       when is_integer(first) and is_integer(last) do
+       when is_integer(first) and is_integer(last) and first >= 0 and last >= first do
     from = max(first - 100, 0)
 
     text

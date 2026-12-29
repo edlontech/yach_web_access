@@ -33,7 +33,10 @@ defmodule YachWebAccess.Search.Perplexity do
       {:ok,
        %{status: 200, body: %{"choices" => [%{"message" => %{"content" => answer}} | _]} = body}} ->
         {:ok,
-         %{answer: answer, results: Enum.take(results(body), Keyword.get(opts, :num_results, 5))}}
+         %{
+           answer: Provider.text(answer, nil),
+           results: Enum.take(results(body), Keyword.get(opts, :num_results, 5))
+         }}
 
       other ->
         Provider.http_error(name(), other, key)
@@ -51,14 +54,15 @@ defmodule YachWebAccess.Search.Perplexity do
   defp put_present(body, _key, value) when value in [nil, []], do: body
   defp put_present(body, key, value), do: Map.put(body, key, value)
 
-  defp results(%{"search_results" => results}) when is_list(results),
-    do:
-      Enum.map(results, fn result ->
-        %{title: result["title"] || "", url: result["url"], snippet: result["snippet"] || ""}
-      end)
+  defp results(%{"search_results" => results}) when is_list(results) do
+    for %{"url" => url} = item <- results, is_binary(url) and url != "" do
+      %{title: Provider.text(item["title"]), url: url, snippet: Provider.text(item["snippet"])}
+    end
+  end
 
-  defp results(%{"citations" => urls}) when is_list(urls),
-    do: Enum.map(urls, &%{title: &1, url: &1, snippet: ""})
+  defp results(%{"citations" => urls}) when is_list(urls) do
+    for url <- urls, is_binary(url) and url != "", do: %{title: url, url: url, snippet: ""}
+  end
 
   defp results(_), do: []
 end

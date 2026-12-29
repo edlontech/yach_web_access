@@ -40,21 +40,24 @@ defmodule YachWebAccess.Search.Brave do
 
     case Tesla.get(client, "/res/v1/web/search", query: params) do
       {:ok, %{status: 200, body: body}} when is_map(body) ->
-        results = get_in(body, ["web", "results"]) || []
-        {:ok, %{answer: nil, results: Enum.map(results, &result/1)}}
+        {:ok, %{answer: nil, results: results(body)}}
 
       other ->
         Provider.http_error(name(), other, key)
     end
   end
 
-  defp result(item) do
-    %{
-      title: item["title"] || "",
-      url: item["url"],
-      snippet: strip_html(item["description"] || "")
-    }
+  defp results(%{"web" => %{"results" => results}}) do
+    for %{"url" => url} = item <- Provider.list(results), is_binary(url) and url != "" do
+      %{
+        title: Provider.text(item["title"]),
+        url: url,
+        snippet: strip_html(Provider.text(item["description"]))
+      }
+    end
   end
+
+  defp results(_), do: []
 
   defp strip_html(html), do: html |> Floki.parse_fragment!() |> Floki.text() |> String.trim()
 end

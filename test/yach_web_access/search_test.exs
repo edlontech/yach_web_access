@@ -20,10 +20,36 @@ defmodule YachWebAccess.SearchTest do
     }
 
     expect(Perplexity, :search, fn "query", [] -> {:ok, response} end)
+
+    expect(OpenAI, :search, fn "query", [] ->
+      YachWebAccess.Search.Provider.missing_key(:openai)
+    end)
+
     reject(Brave, :search, 2)
-    reject(OpenAI, :search, 2)
 
     assert Search.run("query", "auto", []) == {:ok, %{provider: "perplexity", response: response}}
+  end
+
+  test "auto does not check other providers' credentials after a useful Exa result" do
+    reject(OpenAI, :available?, 1)
+    reject(Perplexity, :available?, 1)
+    reject(Brave, :available?, 1)
+    reject(OpenAI, :search, 2)
+    reject(Perplexity, :search, 2)
+    reject(Brave, :search, 2)
+
+    Tesla.Mock.mock(fn env ->
+      assert env.url == "https://api.exa.ai/search"
+
+      %Tesla.Env{
+        status: 200,
+        headers: [{"content-type", "application/json"}],
+        body: JSON.encode!(%{"results" => [%{"url" => "https://example.com"}]})
+      }
+    end)
+
+    assert {:ok, %{provider: "exa"}} =
+             Search.run("query", "auto", settings: %{"exa_api_key" => "test-key"})
   end
 
   test "auto treats empty results as failure and continues" do
@@ -67,8 +93,7 @@ defmodule YachWebAccess.SearchTest do
   end
 
   test "forced provider without key returns the missing-key message" do
-    stub(Brave, :available?, fn _opts -> false end)
-    reject(Brave, :search, 2)
+    expect(Brave, :search, fn "q", [] -> YachWebAccess.Search.Provider.missing_key(:brave) end)
 
     assert Search.run("q", "brave", []) ==
              {:error, "brave needs an API key: set brave_api_key in /plugins or BRAVE_API_KEY"}

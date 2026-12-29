@@ -18,7 +18,7 @@ Or let Yach write that entry: `yach plugins add yach_web_access --path /path/to/
 
 ## Providers and keys
 
-The `auto` provider tries available providers in order: Exa, OpenAI, Perplexity, then Brave. It falls back when a provider fails or returns no results. Exa also works without a key using its keyless MCP endpoint.
+The `auto` provider tries available providers in order: Exa, OpenAI, Perplexity, then Brave. It falls back when a provider fails or returns no results. Exa also works without a key using its keyless MCP endpoint. When `recencyFilter` is set, `auto` tries keyless Exa last because it cannot apply the filter. If used, keyless Exa reports the ignored filter in the result. A keyed Exa search still runs first.
 
 | Provider | Environment variable |
 | --- | --- |
@@ -44,17 +44,21 @@ Besides the keys, `/plugins` (or `/settings`, under Plugins) has:
 
 ## Tools
 
-- `web_search`: supply `query` (string), `queries` (array of strings), or both, with at most 10 distinct queries per call. `numResults` defaults to the `num_results` setting and is clamped to 1-20. `provider` is `auto`, `exa`, `openai`, `perplexity`, or `brave`, and defaults to the `provider` setting. `recencyFilter` is `day`, `week`, `month`, or `year`; `domainFilter` is an array of domains, with `-` prefix for exclusions. When Perplexity receives both inclusions and exclusions, it uses only the included domains. `includeContent: true` fetches the top 3 pages per query, at most 8 pages total.
-- `fetch_content`: supply `url` (string), `urls` (array of strings), or both, with at most 10 distinct URLs per call. `mode` is `readable` (default, Markdown) or `raw` (text).
-- `get_search_content`: requires `responseId` from either tool. Select a document with `query`, `queryIndex`, `url`, or `urlIndex`; indices are zero-based. Without a selector, the first document is used. `offset` and `limit` page through characters; `limit` defaults to and is capped at 8,000. `findText` searches for one string or an array of up to 10 strings, each 1-500 characters; `findMode` is `case-insensitive` (default) or `exact`. Only the last 50 results are kept, and they are lost on plugin restart.
+- `web_search`: supply `query` (string), `queries` (array of strings), or both, with at most 10 distinct queries per call. `numResults` defaults to the `num_results` setting and is clamped to 1-20. `provider` is `auto`, `exa`, `openai`, `perplexity`, or `brave`, and defaults to the `provider` setting. `recencyFilter` is `day`, `week`, `month`, or `year`; `domainFilter` is an array of domains, with `-` prefix for exclusions. When Perplexity receives both inclusions and exclusions, it uses only the included domains. `includeContent: true` takes the first result from each query before moving to the second and third, up to 8 distinct URLs total. Previews list shared sources once with references to the matching queries. Stored results keep each query's full list.
+- `fetch_content`: supply `url` (string), `urls` (array of strings), or both, with at most 10 distinct URLs per call. `mode` is `readable` (default, Markdown) or `raw` (text). Readable mode resolves relative links against the final page URL and preserves common documentation tables and language-tagged code blocks.
+- `get_search_content`: requires `responseId` from either tool. Select a document with `query`, `queryIndex`, `url`, or `urlIndex`; indices are zero-based. Use the `[query:N]` and `[url:N]` labels from the preview; failed items have no index. Exact query labels take priority over case-insensitive matches. Without a selector, the first document is used. `offset` and `limit` page through characters; `limit` defaults to and is capped at 8,000. `findText` searches for one string or an array of up to 10 strings, each 1-500 characters; `findMode` is `case-insensitive` (default) or `exact`. Search returns passages from the first five matches per term, merges overlapping passages, and reports character offsets. The entire `findText` response, including labels, fits within `limit`.
+
+## Resource limits and reuse
+
+- Page and provider responses are limited to 5 MiB each before text or JSON decoding. The plugin checks each page and redirect destination and connects to a validated IP using the original hostname for TLS verification.
+- The in-memory store retains up to 50 responses and 64 MiB of serialized documents. The oldest responses are evicted first. A single result over the budget is refused. Restarting the plugin clears the store.
+- `web_search` and `fetch_content` can reuse a stored page for up to 60 seconds for the same URL, mode and Yach server process. Reuse does not extend its lifetime. Only direct HTTP 200 responses without `Cache-Control`, `Expires` or `Set-Cookie` headers are eligible.
 
 ## Limitations
 
-- URL safety checks cannot prevent DNS rebinding between validation and connection.
-- Responses have no size cap. Responses without a content-type are refused; Windows-1252 and Latin-1 pages are decoded as Windows-1252.
+- Pages without a content-type are refused; Windows-1252 and Latin-1 pages are decoded as Windows-1252.
 - Automatic fallback may use paid providers and incur charges.
 - Web content is untrusted and may contain prompt injection.
-- Keyless Exa ignores the recency filter.
 - PDF extraction is not supported.
 
 ## Tests
