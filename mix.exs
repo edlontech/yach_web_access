@@ -21,7 +21,7 @@ defmodule YachWebAccess.MixProject do
 
   defp deps do
     [
-      {:yach_sdk, path: "../yach/apps/yach_sdk"},
+      {:yach_sdk, github: "edlontech/yach", tag: "yach-v0.2.0", subdir: "apps/yach_sdk"},
       {:tesla, "~> 1.23"},
       {:quiver, "~> 0.4"},
       {:mint, "~> 1.12"},
